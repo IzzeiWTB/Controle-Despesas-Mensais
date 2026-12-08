@@ -12,6 +12,34 @@ Referências de produto: Pierre brasileiro (CloudWalk, pierre.finance) e MultiCa
 - Não declarar recursos prontos apenas porque existem botões. Verificar API, persistência e interface.
 - Preservar alterações locais anteriores do usuário; não incluir `.codex/`, `.github/` ou outros arquivos indiscriminadamente em commits.
 
+## Entrega Muse AI (WhatsApp via MCP) — 08/12/2026
+
+Pedido do titular: integrar o Meta Muse AI para trabalhar junto com o Clareza — avisando lançamentos novos no WhatsApp e respondendo consultas em tempo real com IA antes de comprar. Decisão alinhada com o titular: avisos periódicos via tarefa agendada do próprio Meta Muse (sem WhatsApp Business API) e permissões de leitura, simulação, sincronização e criação confirmada (sem exclusão nem edição).
+
+Implementado:
+- Migração `V6__muse_mcp.sql`: coluna `movimentacao.criado_em` (nula nos registros legados para evitar enxurrada no primeiro aviso) com índice, e tabela `estado_integracao` para cursor persistente de leitura. `Movimentacao`, `MovimentacaoController`, `PluggyService` e `ImportacaoService` gravam `criadoEm` usando o `Clock` (`America/Sao_Paulo`).
+- Autenticação isolada em `ApiKeyFilter`: `/api/mcp` exige `MUSE_API_KEY` via `Authorization: Bearer` ou `X-API-Key` (`503` se vazia; `401` com `WWW-Authenticate: Bearer realm="clareza-mcp"` se inválida ou igual à `APP_API_KEY`). As demais rotas `/api/**` continuam exigindo `APP_API_KEY` e rejeitam `MUSE_API_KEY`.
+- `muse/MuseFinanceService` e `muse/MuseMcpController`: servidor MCP stateless Streamable HTTP (JSON-RPC 2.0) em `POST /api/mcp` (`GET` → 405, `DELETE` → 204) + `GET /api/muse/status`, com 7 ferramentas e `annotations` (`readOnlyHint`/`destructiveHint: false`):
+  - `resumo_financeiro`: patrimônio atual, totais do mês, limites por categoria, metas e previstos.
+  - `simular_compra`: verifica limite da categoria (pela parcela), limite livre dos cartões (pelo valor total), projeção de saldo no fim do mês, metas ativas, parecer (`CONFORTAVEL`/`ATENCAO`/`APERTADO`) e alertas.
+  - `listar_movimentacoes`: filtra por período/intervalo, tipo, categoria e busca textual.
+  - `novidades_lancamentos` e `confirmar_leitura_novidades`: consulta somente leitura desde o cursor persistente (ou `desde`/`ultimasHoras`) + categorias em alerta (`>= 80%`) e avanço explícito do cursor após notificar.
+  - `sincronizar_bancos`: aciona `PluggyService.sincronizarTodos` (`apenasDesatualizados=true` por padrão).
+  - `registrar_lancamento`: cria lançamento com categorização automática pela IA quando omitida e idempotência por `chaveIdempotencia` (`muse:<chave>`). Nenhuma ferramenta apaga ou altera registros existentes.
+- PWA (`sw.js` `v8`) e documentação: botão `✦ Muse AI (WhatsApp)` em *Clareza em Foco*, diálogo `Muse AI no WhatsApp` com status ao vivo, endpoint `/api/mcp` e prompts prontos (conexão via *Secure Credentials Store* e rotina de avisos); guia completo em `docs/muse-ai.md`.
+- Correção de teste pré-existente em `tests/app.spec.cjs`: removido preenchimento fixo de `2026-10` no teste de Open Finance + IA para permanecer no mês atual criado pelo Sandbox.
+
+Verificado:
+- 87 testes de backend aprovados (`mvn clean package`: `ApiIntegrationTest`, `ApiKeyFilterTest`, `MigracaoFlywayTest` V6, `MuseMcpTest`, `PluggySincronizacaoTest`, `ResumoTest`, `ImportacaoIntegrationTest`, `ExtratoParserTest`, `RelogioTest`) com H2 e relógio fixo em 20/10/2026.
+- 10 testes E2E do Playwright aprovados (`npm run test:e2e`), cobrindo diálogo Muse, isolamento de chave, fluxo MCP (`initialize`, `tools/list`, `simular_compra`, `registrar_lancamento`) refletido na lista e layout 375 px sem overflow.
+- `npm run check` e `git diff --check` aprovados sem erros.
+- APK recompilado via `npm --prefix mobile run apk` (`assembleDebug`, `testDebugUnitTest`, `lintDebug`, assinatura v1/v2 verificada e `app.js`/`sw.js` `v8` conferidos nos assets), gerando `mobile/artifacts/Clareza-1.0-debug.apk` (`4.345.313` bytes, SHA-256 `179BC96B8489FC66845BB2601F12D1338D109099791CEFC37E180706B75E7AFC`); não testado em emulador nem em telefone físico.
+
+Pendências:
+- Confirmar no painel do Render o sucesso do deploy da `main` e da aplicação da migração `V6` no Neon.
+- Configurar a variável `MUSE_API_KEY` exclusiva no Render (*Environment*), caso ainda não tenha sido salva.
+- Conectar ao vivo no Meta Muse (WhatsApp), ativar os prompts e instalar o APK `v8` no celular.
+
 ## Entrega Visão geral: saldo total, previstos e projeção — 31/10/2026
 
 Pedido do titular: saldo atual total, gastos previstos "e coisas desse tipo".
@@ -27,7 +55,7 @@ Implementado:
 - `ritmo` (mês atual, a partir do dia 5): despesas até hoje, média diária e projeção linear do mês.
 - PWA: seção "Visão geral · Seu dinheiro hoje" entre os totais do mês e o "Clareza em Foco", com quatro indicadores, saldo previsto, ritmo e lista "Previstos para <mês>" (classe `forecast-item`, não `transaction`, para não confundir a lista de movimentações). Oculta sem contas, previstos ou ritmo. Respeita "Ocultar valores". Service worker `v7`.
 
-Verificado: `ResumoTest` (5) com relógio fixo em 20/10/2026 cobre patrimônio, os três tipos de previsto, exclusões (frequente demais, valor instável, última parcela, já lançado), projeção, ritmo, mês passado e período inválido. 77 testes de backend e 9 E2E aprovados (painel visível após o Sandbox, privacidade e 375 px sem overflow). Não verificado com os dados reais do titular.
+Verificado: `ResumoTest` (5) com relógio fixo em 20/10/2026 cobre patrimônio, os três tipos de previsto, exclusões (frequente demais, valor instável, última parcela, já lançado), projeção, ritmo, mês passado e período inválido. 77 testes de backend e 9 E2E aprovados (painel visível após o Sandbox, privacidade e 375 px sem overflow). Não verificado com os dados reais do titular. Em 08/12/2026, APK recompilado a partir de `d59e8f5` (`v7`) via `npm --prefix mobile run apk` (`assembleDebug`, `testDebugUnitTest`, `lintDebug`, assinatura v1/v2 verificada e `app.js`/`sw.js` `v7` conferidos nos assets), gerando `mobile/artifacts/Clareza-1.0-debug.apk` (SHA-256 `E88C9A09B3D0ED8F59F3A24E39D0314256703374AB5CF2AF5FAD512B9FB465E1`); não testado em emulador nem em telefone físico.
 
 ## Correção HTTP 410 nas transações Pluggy — 30/10/2026
 

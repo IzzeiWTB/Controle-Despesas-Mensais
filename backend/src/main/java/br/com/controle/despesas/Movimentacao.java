@@ -6,6 +6,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.PrePersist;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -14,6 +15,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
@@ -55,6 +57,14 @@ public class Movimentacao {
     @Column(name = "recorrencia_origem_id", unique = true)
     private UUID recorrenciaOrigemId;
 
+    @Column(name = "criado_em")
+    private LocalDateTime criadoEm;
+
+    @PrePersist
+    void preencherCriadoEm() {
+        if (criadoEm == null) criadoEm = LocalDateTime.now(RelogioConfig.FUSO);
+    }
+
     public UUID getId() { return id; }
     public String getDescricao() { return descricao; }
     public void setDescricao(String descricao) { this.descricao = descricao; }
@@ -76,4 +86,7 @@ public class Movimentacao {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public UUID getRecorrenciaOrigemId() { return recorrenciaOrigemId; }
     public void setRecorrenciaOrigemId(UUID recorrenciaOrigemId) { this.recorrenciaOrigemId = recorrenciaOrigemId; }
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public LocalDateTime getCriadoEm() { return criadoEm; }
+    public void setCriadoEm(LocalDateTime criadoEm) { this.criadoEm = criadoEm; }
 }

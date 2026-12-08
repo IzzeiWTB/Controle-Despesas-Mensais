@@ -8,7 +8,9 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.*;
 
 /**
@@ -38,10 +40,12 @@ public class ImportacaoService {
 
     private final MovimentacaoRepository repository;
     private final CategorizadorLancamentos categorizador;
+    private final Clock clock;
 
-    public ImportacaoService(MovimentacaoRepository repository, CategorizadorLancamentos categorizador) {
+    public ImportacaoService(MovimentacaoRepository repository, CategorizadorLancamentos categorizador, Clock clock) {
         this.repository = repository;
         this.categorizador = categorizador;
+        this.clock = clock;
     }
 
     /** Sem transacao propria: leitura e categorizacao (inclusive Gemini) ficam fora; saveAll e atomico. */
@@ -86,6 +90,7 @@ public class ImportacaoService {
             m.setConta(conta);
             m.setRecorrente(false);
             m.setIdExterno(ids.get(i));
+            m.setCriadoEm(LocalDateTime.now(clock));
             novas.add(m);
         }
         if (!novas.isEmpty()) repository.saveAll(novas);

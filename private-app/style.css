@@ -38,4 +38,12 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #63
 .forecast-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:13px}
 .forecast-head h3{font:500 17px Fraunces,serif;margin:0}
 .forecast-pace{margin:0;font-size:12px;color:var(--muted);line-height:1.5}
+.insight-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.insight-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.muse-box{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--cream)}
+.muse-copy-row{display:flex;gap:8px;align-items:center}
+.muse-copy-row input{flex:1;min-width:0}
+.muse-copy-row button{flex:none;white-space:nowrap}
+.muse-prompt{width:100%;border:1px solid var(--line);background:#fffefa;border-radius:8px;padding:10px 11px;color:var(--ink);font:12px/1.45 'DM Sans',sans-serif;resize:vertical;overflow-wrap:anywhere}
+textarea:focus{outline:2px solid #9bceb0;border-color:transparent}
 @media(max-width:720px){.overview-card{padding:16px}.overview-grid{grid-template-columns:repeat(2,1fr);gap:7px}.overview-grid article{padding:11px}.overview-grid strong{font-size:15px}.forecast-total strong{font-size:18px}}

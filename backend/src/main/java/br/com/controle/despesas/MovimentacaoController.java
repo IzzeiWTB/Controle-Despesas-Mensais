@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -37,6 +38,7 @@ public class MovimentacaoController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Movimentacao criar(@Valid @RequestBody Movimentacao movimentacao) {
+        movimentacao.setCriadoEm(LocalDateTime.now(clock));
         return repository.save(movimentacao);
     }
 
@@ -106,6 +108,7 @@ public class MovimentacaoController {
                 novo.setConta(item.getConta());
                 novo.setRecorrente(true);
                 novo.setRecorrenciaOrigemId(item.getId());
+                novo.setCriadoEm(LocalDateTime.now(clock));
                 criados.add(repository.saveAndFlush(novo));
             }
         } catch (org.springframework.dao.DataIntegrityViolationException e) {

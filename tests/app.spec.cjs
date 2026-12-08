@@ -180,8 +180,6 @@ test('financial goals, recurring repeat, and account breakdown', async ({ page }
 
 test('ai categorization, insights and open finance synchronization', async ({ page }) => {
   await login(page);
-  await page.locator('#period').fill('2026-10');
-  await page.locator('#period').dispatchEvent('change');
   await expect(page.locator('#dashboard-status')).toContainText('Dados atualizados');
 
   // 1. AI Categorization in movement form
@@ -281,5 +279,91 @@ test('bank statement import previews, imports and does not duplicate', async ({ 
   await expect(page.locator('#import-error')).toContainText('CSV não reconhecido');
   await page.locator('#close-import').click();
   await expect(page.locator('.transaction')).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
+
+test('muse ai dialog, mcp purchase simulation, transaction logging, and mobile layout', async ({ page, request }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await login(page);
+
+  await page.locator('#muse-btn').click();
+  await expect(page.locator('#muse-dialog')).toBeVisible();
+  await expect(page.locator('#muse-status')).toContainText('Conector MCP ativo');
+  await expect(page.locator('#muse-url')).toHaveValue(/\/api\/mcp$/);
+  await expect(page.locator('#muse-connect-prompt')).toHaveValue(/Secure Credentials Store/);
+  await expect(page.locator('#muse-alert-prompt')).toHaveValue(/novidades_lancamentos/);
+  await page.locator('#close-muse').click();
+  await expect(page.locator('#muse-dialog')).toBeHidden();
+
+  // Verify mobile layout at 375px with dialog closed and open
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await page.locator('#muse-btn').click();
+  await expect(page.locator('#muse-dialog')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await page.locator('#close-muse').click();
+
+  // Reject main APP_API_KEY on /api/mcp
+  const forbidden = await request.post('/api/mcp', {
+    headers: { Authorization: 'Bearer browser-test-only' },
+    data: { jsonrpc: '2.0', id: 0, method: 'initialize' }
+  });
+  expect(forbidden.status()).toBe(401);
+
+  // Exercise /api/mcp with MUSE_API_KEY
+  const headers = { Authorization: 'Bearer muse-test-only' };
+  const initRes = await request.post('/api/mcp', {
+    headers,
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }
+  });
+  expect(initRes.status()).toBe(200);
+  expect((await initRes.json()).result.serverInfo.name).toBe('clareza-financeiro');
+
+  const toolsRes = await request.post('/api/mcp', {
+    headers,
+    data: { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+  });
+  const toolsJson = await toolsRes.json();
+  expect(toolsJson.result.tools.map(t => t.name)).toContain('simular_compra');
+
+  const simRes = await request.post('/api/mcp', {
+    headers,
+    data: {
+      jsonrpc: '2.0', id: 3, method: 'tools/call',
+      params: { name: 'simular_compra', arguments: { valor: 90, descricao: 'Restaurante Muse', periodo: '2026-10' } }
+    }
+  });
+  const simBody = await simRes.json();
+  expect(simBody.result.isError).toBe(false);
+  expect(JSON.parse(simBody.result.content[0].text).categoria).toBe('Alimentação');
+
+  const regRes = await request.post('/api/mcp', {
+    headers,
+    data: {
+      jsonrpc: '2.0', id: 4, method: 'tools/call',
+      params: {
+        name: 'registrar_lancamento',
+        arguments: {
+          descricao: 'Café via Muse E2E',
+          valor: 18.50,
+          data: '2026-10-20',
+          conta: 'Nubank',
+          chaveIdempotencia: 'e2e-muse-1'
+        }
+      }
+    }
+  });
+  const regJson = await regRes.json();
+  expect(regJson.result.isError).toBe(false);
+  const created = JSON.parse(regJson.result.content[0].text);
+  expect(created.criado).toBe(true);
+
+  await page.locator('#period').fill('2026-10');
+  await page.locator('#period').dispatchEvent('change');
+  await expect(page.locator('.transaction')).toContainText('Café via Muse E2E');
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator(`.transaction [data-delete="${created.lancamento.id}"]`).click();
+  await expect(page.locator('#list')).not.toContainText('Café via Muse E2E');
   expect(errors).toEqual([]);
 });

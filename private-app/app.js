@@ -909,6 +909,57 @@ $('#import-form').onsubmit = event => {
   runImport(false);
 };
 $('#import-confirm').onclick = () => { if (!saving && importPreview) runImport(true); };
+function mcpEndpoint() {
+  return `${apiUrl.replace(/\/$/, '')}/mcp`;
+}
+function buildMuseConnectPrompt(mcpUrl) {
+  return `Crie um conector customizado chamado Clareza usando servidor MCP remoto em ${mcpUrl}, transporte Streamable HTTP e autenticação por cabeçalho Authorization: Bearer <token>. Abra o seu cofre seguro de credenciais (Secure Credentials Store) para eu digitar a chave MUSE_API_KEY sem expô-la no chat, depois liste as ferramentas disponíveis e salve como conector permanente.`;
+}
+function buildMuseAlertPrompt() {
+  return 'Agende uma tarefa diária às 09:00 e às 20:00 no WhatsApp: use o conector Clareza para chamar sincronizar_bancos e depois novidades_lancamentos. Só me envie mensagem se houver lançamentos novos, categoria em >= 80% do limite ou erro de sincronização. Depois de me resumir as novidades, chame confirmar_leitura_novidades passando o campo agora recebido.';
+}
+async function copyText(text, label, fallbackEl) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      $('#muse-feedback').textContent = `${label} copiado para a área de transferência.`;
+      return;
+    }
+  } catch { /* fallback select below */ }
+  if (fallbackEl) {
+    fallbackEl.focus();
+    fallbackEl.select();
+  }
+  $('#muse-feedback').textContent = `${label} selecionado. Copie manualmente no dispositivo.`;
+}
+async function openMuse() {
+  const mcpUrl = mcpEndpoint();
+  $('#muse-url').value = mcpUrl;
+  $('#muse-connect-prompt').value = buildMuseConnectPrompt(mcpUrl);
+  $('#muse-alert-prompt').value = buildMuseAlertPrompt();
+  $('#muse-feedback').textContent = '';
+  $('#muse-status').textContent = 'Verificando conector MCP…';
+  $('#muse-dialog').showModal();
+  try {
+    const res = await request('/muse/status');
+    if (res?.configurado) {
+      const leitura = res.ultimaLeituraNovidades
+        ? new Date(res.ultimaLeituraNovidades).toLocaleString('pt-BR')
+        : 'ainda não realizada';
+      const pendentes = Number(res.novidadesPendentes || 0);
+      $('#muse-status').textContent = `Conector MCP ativo · Última leitura: ${leitura} · ${pendentes} lançamento(s) novo(s) pendente(s).`;
+    } else {
+      $('#muse-status').textContent = 'MUSE_API_KEY ainda não configurada no servidor (Render → Environment). Configure uma chave exclusiva para o Muse, separada da chave principal.';
+    }
+  } catch (error) {
+    $('#muse-status').textContent = `Não foi possível consultar o status do Muse: ${error.message}`;
+  }
+}
+$('#muse-btn').onclick = openMuse;
+$('#close-muse').onclick = () => $('#muse-dialog').close();
+$('#copy-muse-url').onclick = () => copyText($('#muse-url').value, 'Endpoint MCP', $('#muse-url'));
+$('#copy-muse-connect').onclick = () => copyText($('#muse-connect-prompt').value, 'Prompt de conexão', $('#muse-connect-prompt'));
+$('#copy-muse-alert').onclick = () => copyText($('#muse-alert-prompt').value, 'Prompt de avisos', $('#muse-alert-prompt'));
 window.clarezaBack = () => {
   if (saving || exporting) return true;
   const dialog = document.querySelector('dialog[open]');

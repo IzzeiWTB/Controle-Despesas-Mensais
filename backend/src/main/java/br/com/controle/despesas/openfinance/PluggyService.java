@@ -682,6 +682,7 @@ public class PluggyService {
             m.setConta(limitar(conta, 60));
             m.setRecorrente(false);
             m.setIdExterno(idExterno);
+            m.setCriadoEm(LocalDateTime.now(clock));
             movimentacaoRepository.save(m);
             if (idExterno != null) existentes.add(idExterno);
             return true;

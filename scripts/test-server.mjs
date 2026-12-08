@@ -7,6 +7,7 @@ const child = spawn(java, ['-jar', 'backend/target/despesas-pessoais-0.0.1-SNAPS
     ...process.env,
     PORT: '18765',
     APP_API_KEY: 'browser-test-only',
+    MUSE_API_KEY: 'muse-test-only',
     SPRING_DATASOURCE_URL: 'jdbc:h2:mem:clareza-browser;DB_CLOSE_DELAY=-1',
     SPRING_DATASOURCE_DRIVER: 'org.h2.Driver',
     SPRING_DATASOURCE_USERNAME: 'sa',
