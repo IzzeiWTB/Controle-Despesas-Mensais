@@ -1,6 +1,7 @@
 package br.com.controle.despesas.resumo;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -15,6 +16,7 @@ import java.util.Map;
 /** Saldo total, faturas, investimentos, gastos previstos e projecao do mes. */
 @RestController
 @RequestMapping("/api/resumo")
+@CrossOrigin(origins = "*")
 public class ResumoController {
     private final ResumoService service;
     private final Clock clock;

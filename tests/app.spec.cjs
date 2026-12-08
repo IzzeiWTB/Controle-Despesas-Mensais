@@ -367,3 +367,112 @@ test('muse ai dialog, mcp purchase simulation, transaction logging, and mobile l
   await expect(page.locator('#list')).not.toContainText('Café via Muse E2E');
   expect(errors).toEqual([]);
 });
+
+test('mobile 360px and 375px layout, bottom navigation, long bank names, and zero element clipping', async ({ page, request }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const headers = { 'X-API-Key': 'browser-test-only' };
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const createdIds = [];
+  let goalId = null;
+
+  const sampleTx = [
+    { descricao: '99Food *LISLEY KEVIM VRio de Janeiro BR', valor: 48.90, categoria: 'Alimentação', tipo: 'SAIDA', conta: 'Itau · cartão 2210', data: `${ym}-05` },
+    { descricao: 'JUROS SALDO UTILIZ ATE LIMITE PERIODO CONTRATUAL', valor: 39.45, categoria: 'Outros', tipo: 'SAIDA', conta: 'Itau', data: `${ym}-04` },
+    { descricao: 'Pagamento de Pix QR Code ASSEMBLEIA LEGISLATIVA', valor: 120.00, categoria: 'Outros', tipo: 'SAIDA', conta: 'Itau', data: `${ym}-03` },
+    { descricao: 'Transferência enviada pelo Pix WILLIAN MARCOS BASTOS', valor: 287.00, categoria: 'Outros', tipo: 'SAIDA', conta: 'Nubank', data: `${ym}-07` },
+    { descricao: 'Mercadolivre*Techdate Parcela 6/10', valor: 149.90, categoria: 'Outros', tipo: 'SAIDA', conta: 'Nubank · cartão 2999', data: `${ym}-12` },
+    { descricao: 'Posto 66 Combustível Avenida Brasil', valor: 180.00, categoria: 'Transporte', tipo: 'SAIDA', conta: 'Nubank · cartão 2999', data: `${ym}-03` },
+    { descricao: 'Entrada de parcelamento Cartão', valor: 210.00, categoria: 'Outros', tipo: 'SAIDA', conta: 'Itau', data: `${ym}-03` },
+    { descricao: 'Salário Empresa Principal', valor: 4200.00, categoria: 'Salário', tipo: 'ENTRADA', conta: 'Nubank', data: `${ym}-02` }
+  ];
+
+  async function assertNoClipping(selectors) {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+    const clipped = await page.evaluate(sel => {
+      const vw = window.innerWidth;
+      const issues = [];
+      for (const el of document.querySelectorAll(sel)) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        if (rect.left < -1 || rect.right > vw + 1) {
+          issues.push(`${el.tagName}.${el.className || el.id} left=${Math.round(rect.left)} right=${Math.round(rect.right)} vw=${vw}`);
+        }
+      }
+      return issues;
+    }, selectors);
+    expect(clipped).toEqual([]);
+  }
+
+  try {
+    for (const tx of sampleTx) {
+      const res = await request.post('/api/movimentacoes', { headers, data: tx });
+      createdIds.push((await res.json()).id);
+    }
+    const gRes = await request.post('/api/metas', {
+      headers,
+      data: { nome: 'Reserva de emergência', valorAlvo: 10000, valorAtual: 3500, prazo: `${ym}-28` }
+    });
+    goalId = (await gRes.json()).id;
+    await request.put('/api/limites', { headers, data: { Alimentação: 600, Transporte: 400 } });
+    await request.post('/api/open-finance/sincronizar', { headers, data: { itemId: 'mock-sandbox-item' } });
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    await login(page);
+    await expect(page.locator('#dashboard-status')).toContainText('Dados atualizados');
+    await expect(page.locator('#mobile-nav')).toBeVisible();
+    await expect(page.locator('#overview')).toBeVisible();
+
+    const checkSelectors = '.transaction, .amount, [data-edit], #add, #type-filter, .of-card, .of-tag, .overview-grid article, .insight-pill, #mobile-nav, #mobile-nav button, .goal, .account-item, .budget';
+
+    // Tab: Inicio (top 6 items + Ver todos)
+    await expect(page.locator('.transaction')).toHaveCount(6);
+    await expect(page.locator('#show-all-tx')).toBeVisible();
+    await assertNoClipping(checkSelectors);
+    await page.screenshot({ path: 'test-results/mobile-inicio.png', fullPage: true });
+
+    // Switch to Extrato via "Ver todos"
+    await page.locator('#show-all-tx').click();
+    await expect(page.locator('#dashboard')).toHaveAttribute('data-tab', 'extrato');
+    expect(await page.locator('.transaction').count()).toBeGreaterThanOrEqual(8);
+    await expect(page.locator('#show-all-tx')).toBeHidden();
+    await assertNoClipping(checkSelectors);
+    await page.screenshot({ path: 'test-results/mobile-extrato.png', fullPage: true });
+
+    // Quick add button opens bottom-sheet modal cleanly
+    await page.locator('#mobile-add-btn').click();
+    await expect(page.locator('#movement-dialog')).toBeVisible();
+    await assertNoClipping('#movement-dialog, #movement-form input, #movement-form select');
+    await page.locator('#close').click();
+
+    // Tab: Planejar
+    await page.locator('#mobile-nav [data-tab="planejar"]').click();
+    await expect(page.locator('#budget-list')).toContainText('Alimentação');
+    await expect(page.locator('#goal-list')).toContainText('Reserva de emergência');
+    await assertNoClipping(checkSelectors);
+    await page.screenshot({ path: 'test-results/mobile-planejar.png', fullPage: true });
+
+    // Tab: Contas
+    await page.locator('#mobile-nav [data-tab="contas"]').click();
+    await expect(page.locator('#of-accounts-list')).toContainText('Cartão de Crédito Ultravioleta');
+    await expect(page.locator('#of-accounts-list .card-usage')).toBeVisible();
+    await expect(page.locator('#of-investments-list')).toContainText('Tesouro Selic 2029');
+    await assertNoClipping(checkSelectors);
+    await page.screenshot({ path: 'test-results/mobile-contas.png', fullPage: true });
+
+    // Hardware back returns to inicio tab, also verify 375px width
+    expect(await page.evaluate(() => window.clarezaBack())).toBe(true);
+    await expect(page.locator('#dashboard')).toHaveAttribute('data-tab', 'inicio');
+    await page.setViewportSize({ width: 375, height: 812 });
+    await assertNoClipping(checkSelectors);
+    expect(errors).toEqual([]);
+  } finally {
+    await request.post('/api/open-finance/limpar-dados-teste?confirmar=true', { headers }).catch(() => {});
+    for (const id of createdIds) {
+      await request.delete(`/api/movimentacoes/${id}`, { headers }).catch(() => {});
+    }
+    if (goalId) await request.delete(`/api/metas/${goalId}`, { headers }).catch(() => {});
+    await request.put('/api/limites', { headers, data: { Alimentação: 0, Transporte: 0 } }).catch(() => {});
+  }
+});

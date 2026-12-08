@@ -12,6 +12,32 @@ Referências de produto: Pierre brasileiro (CloudWalk, pierre.finance) e MultiCa
 - Não declarar recursos prontos apenas porque existem botões. Verificar API, persistência e interface.
 - Preservar alterações locais anteriores do usuário; não incluir `.codex/`, `.github/` ou outros arquivos indiscriminadamente em commits.
 
+## Entrega Redesign Mobile e correção CORS do Resumo — 08/12/2026
+
+Pedido do titular: corrigir o layout mobile no aplicativo Android/celular, que cortava valores, filtros e botões à direita em telas estreitas e apresentava navegação longa sem hierarquia.
+
+Causas identificadas:
+- Em `@media (max-width: 720px)`, `.content-grid` usava `1fr` sem `minmax(0, 1fr)`/`min-width: 0` e textos longos de contas/cartões alargavam o grid, cortando valores à direita, `+ Adicionar`, `#type-filter`, `Editar`/`×` e `.of-tag`.
+- `ResumoController` era o único controller sem `@CrossOrigin(origins = "*")`, bloqueando `GET /api/resumo` no WebView do APK Android (`Origin: https://localhost`) e ocultando a seção *Visão geral · Seu dinheiro hoje*.
+
+Implementado:
+- Backend: `@CrossOrigin(origins = "*")` em `ResumoController` e teste `ResumoTest.permiteCorsDoAplicativoAndroid` cobrindo `OPTIONS` e `GET /api/resumo` com `Origin: https://localhost`.
+- Redesign mobile em `private-app/{index.html,style.css,app.js,sw.js}` (`clareza-privado-v9`, sincronizado para `backend/src/main/resources/static/` e `mobile/android/app/src/main/assets/public/`):
+  - Barra de navegação inferior fixa com 4 abas (`Início`, `Extrato`, `Planejar`, `Contas`) e botão central `+`, com retorno via `window.clarezaBack` nas abas internas no Android.
+  - Grid fluido (`overflow-x: clip`, `minmax(0, 1fr)`, `tabular-nums`, ajuste nos cartões de resumo e título de *Visão geral* para evitar quebra/overflow em `360px`).
+  - Lançamentos em cards de 2 linhas no mobile (`<= 720px`), lista resumida para 6 itens em *Início* (`#show-all-tx`), barra de ações em chips, barra de uso do limite dos cartões (`.card-usage`), diálogos em folha inferior (*bottom sheet*) no mobile e inputs `16px`.
+- Teste E2E em `tests/app.spec.cjs`: valida layout em `360×800` e `375×812` nas 4 abas, nomes longos de bancos, barra de limite e ausência de corte/overflow por bounding box.
+
+Verificado:
+- 88 testes de backend aprovados (`mvn clean package` com H2 e relógio fixo em 20/10/2026, incluindo 6 em `ResumoTest`).
+- 11 testes E2E do Playwright aprovados (`npm run test:e2e`, incluindo `tests/android.spec.cjs` e `tests/app.spec.cjs`); capturas `test-results/mobile-inicio.png` e `test-results/mobile-extrato.png` inspecionadas visualmente sem corte nem dígito órfão.
+- `node scripts/sync-app.mjs`, `npm run check` e `git diff --check` aprovados sem erros.
+- APK recompilado via `npm --prefix mobile run apk` (`assembleDebug`, `testDebugUnitTest`, `lintDebug`, assinatura v1/v2 verificada e `app.js`/`style.css`/`sw.js` `v9` conferidos nos assets), gerando `mobile/artifacts/Clareza-1.0-debug.apk` (`4.345.313` bytes, SHA-256 `F1338E4D31250B3460F163DB355A817DE0E85F490AFE851301918709409A7CD2`); não testado em emulador nem em telefone físico.
+
+Pendências:
+- Confirmar no Render o deploy da `main` para que o PWA e o APK no celular recebam a `v9` e o CORS de `/api/resumo`.
+- Instalar o APK `v9` no telefone e remover as 3 contas antigas do modo Sandbox (*Itaú Uniclass*, *Cartão de Crédito Ultravioleta*, *Conta Corrente Nubank*) em *Contas → + Conectar banco → Outras formas de conectar → Remover dados de teste (Sandbox)*.
+
 ## Entrega Muse AI (WhatsApp via MCP) — 08/12/2026
 
 Pedido do titular: integrar o Meta Muse AI para trabalhar junto com o Clareza — avisando lançamentos novos no WhatsApp e respondendo consultas em tempo real com IA antes de comprar. Decisão alinhada com o titular: avisos periódicos via tarefa agendada do próprio Meta Muse (sem WhatsApp Business API) e permissões de leitura, simulação, sincronização e criação confirmada (sem exclusão nem edição).

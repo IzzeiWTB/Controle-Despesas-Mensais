@@ -3,6 +3,8 @@ package br.com.controle.despesas.resumo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -132,6 +134,21 @@ class ResumoTest {
     @Test void periodoInvalidoRetorna400() throws Exception {
         mvc.perform(get("/api/resumo").param("periodo", "2026-13").header("X-API-Key", KEY))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test void permiteCorsDoAplicativoAndroid() throws Exception {
+        mvc.perform(options("/api/resumo")
+                        .header("Origin", "https://localhost")
+                        .header("Access-Control-Request-Method", "GET")
+                        .header("Access-Control-Request-Headers", "x-api-key"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("Access-Control-Allow-Origin"));
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10")
+                        .header("Origin", "https://localhost")
+                        .header("X-API-Key", KEY))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
     }
 
     @Test void proximaParcela() {

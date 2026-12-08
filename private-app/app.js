@@ -17,7 +17,7 @@ let apiUrl = readStorage(sessionStorage, 'clareza-api-url', DEFAULT_API);
 let apiKey = readStorage(sessionStorage, 'clareza-api-key');
 let privacyMode = readStorage(localStorage, 'clareza-privacy-mode') === 'true';
 let movements = [], budgets = {}, goals = [], ofAccounts = [], ofInvestments = [], ofItems = [], summary = null, editingId = null, editingGoalId = null, deferredInstallPrompt;
-let loadedPeriod = null, loadVersion = 0, saving = false, exporting = false;
+let loadedPeriod = null, loadVersion = 0, saving = false, exporting = false, activeTab = 'inicio';
 const money = value => privacyMode ? '••••••' : formatter.format(value || 0);
 const cents = value => Math.round(Number(value) * 100);
 
@@ -154,14 +154,23 @@ function render() {
   renderOverview();
 }
 function renderList() {
-  if (!loadedPeriod) { $('#list').innerHTML = '<p class="empty">Os dados deste mês ainda não foram carregados.</p>'; return; }
+  if (!loadedPeriod) {
+    $('#list').innerHTML = '<p class="empty">Os dados deste mês ainda não foram carregados.</p>';
+    $('#show-all-tx').classList.add('hidden');
+    return;
+  }
   const term = $('#search').value.trim().toLocaleLowerCase('pt-BR'), type = $('#type-filter').value;
   const visible = movements.filter(x => (type === 'TODOS' || x.tipo === type) && `${x.descricao} ${x.categoria} ${x.conta || ''}`.toLocaleLowerCase('pt-BR').includes(term)).sort((a, b) => b.data.localeCompare(a.data));
-  $('#list').innerHTML = visible.length ? visible.map(x => `<article class="transaction">
+  const isMobile = window.matchMedia('(max-width: 720px)').matches;
+  const collapsed = isMobile && activeTab === 'inicio' && !term && type === 'TODOS' && visible.length > 6;
+  const shown = collapsed ? visible.slice(0, 6) : visible;
+  $('#list').innerHTML = shown.length ? shown.map(x => `<article class="transaction">
     <span class="category-icon" aria-hidden="true">${ICONS[x.categoria] || '·'}</span>
     <div class="transaction-copy"><strong>${clean(x.descricao)}</strong><small>${clean(x.categoria)} · ${new Date(`${x.data}T12:00:00`).toLocaleDateString('pt-BR')}${x.conta ? ` · ${clean(x.conta)}` : ''}${x.recorrente ? ' · Recorrente' : ''}</small></div>
     <strong class="amount ${x.tipo === 'ENTRADA' ? 'income-text' : ''}">${privacyMode ? money(0) : `${x.tipo === 'ENTRADA' ? '+' : '−'} ${money(x.valor)}`}</strong>
     <div class="row-actions"><button data-edit="${clean(x.id)}" aria-label="Editar ${clean(x.descricao)}">Editar</button><button data-delete="${clean(x.id)}" aria-label="Excluir ${clean(x.descricao)}">×</button></div></article>`).join('') : '<p class="empty">Nenhum lançamento encontrado. Use “Adicionar” para começar.</p>';
+  $('#show-all-tx').classList.toggle('hidden', !collapsed);
+  if (collapsed) $('#show-all-tx').textContent = `Ver todos os ${visible.length} lançamentos →`;
 }
 function renderBudgets() {
   if (!loadedPeriod) { $('#budget-list').innerHTML = '<p class="empty">Aguardando os lançamentos do mês.</p>'; return; }
@@ -241,9 +250,16 @@ function renderOpenFinance() {
       const isCard = acc.tipo === 'CARTAO_CREDITO';
       const tagLabel = isCard ? 'Cartão' : (acc.tipo === 'POUPANCA' ? 'Poupança' : 'Conta Corrente');
       const tagClass = isCard ? 'of-tag card' : 'of-tag';
+      const fatura = Math.max(0, Number(acc.faturaAtual || 0));
+      const limite = Math.max(0, Number(acc.limiteCredito || 0));
+      const usagePct = !privacyMode && isCard && limite > 0 ? Math.min(100, Math.round((fatura / limite) * 100)) : 0;
+      const overLimit = !privacyMode && isCard && limite > 0 && usagePct >= 80;
       const details = isCard
         ? `Fatura atual: <strong>${money(acc.faturaAtual || 0)}</strong> · Limite: ${money(acc.limiteCredito || 0)}`
         : `Saldo disponível: <strong class="${acc.saldo < 0 ? 'danger' : 'income-text'}">${money(acc.saldo || 0)}</strong>`;
+      const usageBar = isCard && limite > 0
+        ? `<div class="progress card-usage ${overLimit ? 'over' : ''}" aria-hidden="true"><i style="width:${usagePct}%"></i></div>`
+        : '';
       return `<div class="of-card">
         <div class="of-card-header">
           <div>
@@ -255,6 +271,7 @@ function renderOpenFinance() {
         <div class="goal-values" style="margin-top:8px">
           <span>${details}</span>
         </div>
+        ${usageBar}
       </div>`;
     }).join('');
   }
@@ -359,6 +376,8 @@ function endSession() {
   $('#access').classList.remove('hidden');
   $('#logout').classList.add('hidden');
   $('#privacy').classList.add('hidden');
+  $('#mobile-nav').classList.add('hidden');
+  setTab('inicio', false);
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   render();
 }
@@ -377,7 +396,8 @@ async function connect() {
     $('#api-key').value = '';
     $('#access-error').textContent = '';
     $('#access').classList.add('hidden');
-    for (const id of ['dashboard', 'privacy', 'logout']) $(`#${id}`).classList.remove('hidden');
+    for (const id of ['dashboard', 'privacy', 'logout', 'mobile-nav']) $(`#${id}`).classList.remove('hidden');
+    setTab(activeTab, false);
     autoSync();
   } catch (error) { $('#access-error').textContent = error.message; }
   finally { button.disabled = false; }
@@ -960,10 +980,33 @@ $('#close-muse').onclick = () => $('#muse-dialog').close();
 $('#copy-muse-url').onclick = () => copyText($('#muse-url').value, 'Endpoint MCP', $('#muse-url'));
 $('#copy-muse-connect').onclick = () => copyText($('#muse-connect-prompt').value, 'Prompt de conexão', $('#muse-connect-prompt'));
 $('#copy-muse-alert').onclick = () => copyText($('#muse-alert-prompt').value, 'Prompt de avisos', $('#muse-alert-prompt'));
+function setTab(tab, scrollTop = true) {
+  activeTab = tab;
+  $('#dashboard').dataset.tab = tab;
+  document.querySelectorAll('#mobile-nav .nav-item').forEach(btn => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  renderList();
+  if (scrollTop) window.scrollTo({ top: 0, behavior: 'auto' });
+}
+$('#mobile-nav').onclick = event => {
+  const btn = event.target.closest('[data-tab]');
+  if (btn) setTab(btn.dataset.tab);
+};
+$('#mobile-add-btn').onclick = () => openMovement();
+$('#show-all-tx').onclick = () => setTab('extrato');
+window.matchMedia('(max-width: 720px)').addEventListener?.('change', renderList);
 window.clarezaBack = () => {
   if (saving || exporting) return true;
   const dialog = document.querySelector('dialog[open]');
   if (dialog) { dialog.close(); return true; }
+  if (window.matchMedia('(max-width: 720px)').matches && activeTab !== 'inicio') {
+    setTab('inicio');
+    return true;
+  }
   return false;
 };
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); if (nativeAndroid) return; deferredInstallPrompt = event; $('#install').classList.remove('hidden'); });
