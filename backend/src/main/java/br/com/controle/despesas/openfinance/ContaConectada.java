@@ -39,6 +39,11 @@ public class ContaConectada {
     private BigDecimal limiteCredito;
     @Column(precision = 38, scale = 2)
     private BigDecimal faturaAtual;
+    @Column(name = "limite_utilizado", precision = 38, scale = 2)
+    private BigDecimal limiteUtilizado;
+    @Size(max = 30)
+    @Column(name = "status_fatura", length = 30)
+    private String statusFatura;
     @Column(name = "limite_disponivel", precision = 38, scale = 2)
     private BigDecimal limiteDisponivel;
     @Column(name = "fechamento_fatura")
@@ -80,6 +85,10 @@ public class ContaConectada {
     public void setLimiteCredito(BigDecimal limiteCredito) { this.limiteCredito = limiteCredito; }
     public BigDecimal getFaturaAtual() { return faturaAtual; }
     public void setFaturaAtual(BigDecimal faturaAtual) { this.faturaAtual = faturaAtual; }
+    public BigDecimal getLimiteUtilizado() { return limiteUtilizado; }
+    public void setLimiteUtilizado(BigDecimal limiteUtilizado) { this.limiteUtilizado = limiteUtilizado; }
+    public String getStatusFatura() { return statusFatura; }
+    public void setStatusFatura(String statusFatura) { this.statusFatura = statusFatura; }
     public BigDecimal getLimiteDisponivel() { return limiteDisponivel; }
     public void setLimiteDisponivel(BigDecimal limiteDisponivel) { this.limiteDisponivel = limiteDisponivel; }
     public LocalDate getFechamentoFatura() { return fechamentoFatura; }

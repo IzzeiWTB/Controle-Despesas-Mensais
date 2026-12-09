@@ -248,29 +248,38 @@ function isDueSoon(iso) {
   const diffDays = (new Date(`${iso}T12:00:00`) - new Date(`${localDate()}T12:00:00`)) / 86400000;
   return diffDays >= 0 && diffDays <= 5;
 }
-function cardAvailableLimit(card, fatura) {
+const BILL_STATUS_LABELS = {
+  ABERTA: { text: 'Aberta', cls: 'open', title: 'Valor da fatura aberta informado pelo banco' },
+  FECHADA: { text: 'Fechada', cls: 'closed', title: 'Fatura fechada aguardando vencimento ou pagamento' },
+  ESTIMADA: { text: 'Estimada', cls: 'est', title: 'Estimada pelos lançamentos desde o último fechamento' },
+  LIMITE_UTILIZADO: { text: 'Limite usado', cls: 'used', title: 'O banco ainda não enviou o detalhe da fatura; exibindo o limite comprometido total' }
+};
+function cardAvailableLimit(card, utilizado) {
   if (card.limiteDisponivel != null) return Math.max(0, Number(card.limiteDisponivel));
   const lim = Number(card.limiteCredito || 0);
-  return lim > 0 ? Math.max(0, lim - fatura) : null;
+  return lim > 0 ? Math.max(0, lim - utilizado) : null;
 }
 function buildBillFallback() {
   const cards = ofAccounts.filter(a => a.tipo === 'CARTAO_CREDITO')
     .sort((a, b) => Math.max(0, Number(b.faturaAtual || 0)) - Math.max(0, Number(a.faturaAtual || 0)));
-  let total = 0, limiteDisponivel = 0;
+  let total = 0, limiteDisponivel = 0, limiteUtilizadoTotal = 0;
   const cartoes = cards.map(c => {
     const fatura = Math.max(0, Number(c.faturaAtual || 0));
+    const utilizado = c.limiteUtilizado != null ? Math.max(0, Number(c.limiteUtilizado)) : fatura;
     const limite = Number(c.limiteCredito || 0);
-    const disp = cardAvailableLimit(c, fatura);
+    const disp = cardAvailableLimit(c, utilizado);
     total += fatura;
+    limiteUtilizadoTotal += utilizado;
     if (disp != null) limiteDisponivel += disp;
     return {
       instituicao: c.instituicao, nome: c.nome, rotuloConta: c.rotuloConta || c.instituicao,
-      faturaAtual: fatura, limiteCredito: c.limiteCredito, limiteDisponivel: disp,
-      percentualUso: limite > 0 ? Math.round((fatura / limite) * 1000) / 10 : 0,
+      faturaAtual: fatura, limiteUtilizado: utilizado, statusFatura: c.statusFatura,
+      limiteCredito: c.limiteCredito, limiteDisponivel: disp,
+      percentualUso: limite > 0 ? Math.round((utilizado / limite) * 1000) / 10 : 0,
       fechamentoFatura: c.fechamentoFatura, vencimentoFatura: c.vencimentoFatura
     };
   });
-  return { total, limiteDisponivel, quantidadeCartoes: cartoes.length, cartoes };
+  return { total, limiteDisponivel, limiteUtilizadoTotal, quantidadeCartoes: cartoes.length, cartoes };
 }
 function renderBills() {
   const ready = loadedPeriod === $('#period').value;
@@ -278,15 +287,21 @@ function renderBills() {
   const cartoes = info?.cartoes || [];
   $('#bills-section').classList.toggle('hidden', !ready || !cartoes.length);
   if (!ready || !cartoes.length) return;
-  $('#bills-total').textContent = money(info.total || 0);
+  const totalFaturas = Number(info.total || 0);
+  const totalUsed = info.limiteUtilizadoTotal != null
+    ? Number(info.limiteUtilizadoTotal)
+    : cartoes.reduce((s, c) => s + (c.limiteUtilizado != null ? Math.max(0, Number(c.limiteUtilizado)) : Math.max(0, Number(c.faturaAtual || 0))), 0);
+  const showTotalUsed = Math.abs(totalUsed - totalFaturas) >= 0.01;
+  $('#bills-total').textContent = money(totalFaturas);
   $('#bills-limit-sub').textContent = privacyMode
     ? `${cartoes.length} cartão(ões) conectado(s)`
-    : `Limite livre: ${money(info.limiteDisponivel || 0)} · ${cartoes.length} cartão(ões)`;
+    : `${showTotalUsed ? `Limite usado: ${money(totalUsed)} · ` : ''}Livre: ${money(info.limiteDisponivel || 0)} · ${cartoes.length} cartão(ões)`;
   $('#bills-list').innerHTML = cartoes.map(c => {
     const fatura = Math.max(0, Number(c.faturaAtual || 0));
+    const utilizado = c.limiteUtilizado != null ? Math.max(0, Number(c.limiteUtilizado)) : fatura;
     const limite = Math.max(0, Number(c.limiteCredito || 0));
-    const disp = cardAvailableLimit(c, fatura);
-    const pct = limite > 0 ? Number(c.percentualUso ?? (fatura / limite * 100)) : 0;
+    const disp = cardAvailableLimit(c, utilizado);
+    const pct = limite > 0 ? Number(c.percentualUso ?? (utilizado / limite * 100)) : 0;
     const barPct = privacyMode ? 0 : Math.min(100, Math.round(pct));
     const over = !privacyMode && limite > 0 && pct >= 80;
     const fecha = formatShortDate(c.fechamentoFatura);
@@ -295,17 +310,26 @@ function renderBills() {
     if (fecha) dateParts.push(`Fecha ${fecha}`);
     if (vence) dateParts.push(`Vence ${vence}`);
     const soon = isDueSoon(c.vencimentoFatura);
+    const statusInfo = BILL_STATUS_LABELS[c.statusFatura];
+    const statusBadge = statusInfo
+      ? `<span class="bill-status ${statusInfo.cls}" title="${clean(statusInfo.title)}">${clean(statusInfo.text)}</span>`
+      : '';
+    const diffUsed = Math.abs(utilizado - fatura) >= 0.01;
     const meta = privacyMode
       ? 'Valores ocultos'
-      : limite > 0
-        ? `${Math.round(pct)}% do limite · Livre: ${money(disp ?? 0)}`
-        : disp != null
-          ? `Limite livre: ${money(disp)}`
-          : 'Sem limite informado';
+      : diffUsed
+        ? (limite > 0
+          ? `Limite usado: ${money(utilizado)} (${Math.round(pct)}%) · Livre: ${money(disp ?? 0)}`
+          : `Limite usado: ${money(utilizado)}${disp != null ? ` · Livre: ${money(disp)}` : ''}`)
+        : limite > 0
+          ? `${Math.round(pct)}% do limite · Livre: ${money(disp ?? 0)}`
+          : disp != null
+            ? `Limite livre: ${money(disp)}`
+            : 'Sem limite informado';
     return `<article class="bill-card">
       <div class="bill-top">
         <div class="bill-id">
-          <small>${clean(c.instituicao)}</small>
+          <div class="bill-inst-row"><small>${clean(c.instituicao)}</small>${statusBadge}</div>
           <strong>${clean(c.nome)}</strong>
         </div>
         <strong class="bill-amount">${money(fatura)}</strong>
@@ -471,15 +495,21 @@ function renderOpenFinance() {
       const tagLabel = isCard ? 'Cartão' : (acc.tipo === 'POUPANCA' ? 'Poupança' : 'Conta Corrente');
       const tagClass = isCard ? 'of-tag card' : 'of-tag';
       const fatura = Math.max(0, Number(acc.faturaAtual || 0));
+      const utilizado = acc.limiteUtilizado != null ? Math.max(0, Number(acc.limiteUtilizado)) : fatura;
       const limite = Math.max(0, Number(acc.limiteCredito || 0));
-      const disponivel = isCard ? cardAvailableLimit(acc, fatura) : null;
-      const usagePct = !privacyMode && isCard && limite > 0 ? Math.min(100, Math.round((fatura / limite) * 100)) : 0;
+      const disponivel = isCard ? cardAvailableLimit(acc, utilizado) : null;
+      const usagePct = !privacyMode && isCard && limite > 0 ? Math.min(100, Math.round((utilizado / limite) * 100)) : 0;
       const overLimit = !privacyMode && isCard && limite > 0 && usagePct >= 80;
       const cardDates = [];
       if (isCard && acc.fechamentoFatura) cardDates.push(`Fecha ${formatShortDate(acc.fechamentoFatura)}`);
       if (isCard && acc.vencimentoFatura) cardDates.push(`Vence ${formatShortDate(acc.vencimentoFatura)}`);
+      const billLabel = acc.statusFatura === 'FECHADA' ? 'Fatura fechada:'
+        : acc.statusFatura === 'ESTIMADA' ? 'Fatura estimada:'
+          : acc.statusFatura === 'LIMITE_UTILIZADO' ? 'Limite utilizado:'
+            : 'Fatura atual:';
+      const usedExtra = !privacyMode && Math.abs(utilizado - fatura) >= 0.01 ? ` · Limite usado: ${money(utilizado)}` : '';
       const details = isCard
-        ? `Fatura atual: <strong>${money(acc.faturaAtual || 0)}</strong> · Limite: ${money(acc.limiteCredito || 0)}${disponivel != null ? ` · Disponível: ${money(disponivel)}` : ''}${cardDates.length ? `<br><span class="muted">${cardDates.join(' · ')}</span>` : ''}`
+        ? `${billLabel} <strong>${money(acc.faturaAtual || 0)}</strong> · Limite: ${money(acc.limiteCredito || 0)}${usedExtra}${disponivel != null ? ` · Disponível: ${money(disponivel)}` : ''}${cardDates.length ? `<br><span class="muted">${cardDates.join(' · ')}</span>` : ''}`
         : `Saldo disponível: <strong class="${acc.saldo < 0 ? 'danger' : 'income-text'}">${money(acc.saldo || 0)}</strong>`;
       const usageBar = isCard && limite > 0
         ? `<div class="progress card-usage ${overLimit ? 'over' : ''}" aria-hidden="true"><i style="width:${usagePct}%"></i></div>`

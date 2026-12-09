@@ -28,6 +28,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Service
 public class PluggyService {
@@ -368,7 +369,26 @@ public class PluggyService {
 
     private record ContaPluggy(String id, boolean credito, String nome, String rotulo,
                                BigDecimal saldo, BigDecimal limite, BigDecimal fatura,
+                               BigDecimal limiteUtilizado, String statusFatura,
                                BigDecimal limiteDisponivel, LocalDate fechamentoFatura, LocalDate vencimentoFatura) {}
+
+    record FaturaPluggy(String id, LocalDate fechamento, LocalDate vencimento, BigDecimal total, BigDecimal pago) {
+        BigDecimal saldoRestante() {
+            if (total == null) return BigDecimal.ZERO;
+            BigDecimal bruto = total.subtract(pago == null ? BigDecimal.ZERO : pago);
+            return bruto.signum() > 0 ? bruto : BigDecimal.ZERO;
+        }
+
+        boolean paga() {
+            return total != null && total.signum() > 0 && saldoRestante().signum() == 0;
+        }
+    }
+
+    record TxCartaoBruta(BigDecimal valorAssinado, LocalDate data, String status,
+                         String billId, YearMonth billForecastMonth, boolean pagamentoFatura) {}
+
+    record FaturaResolvida(BigDecimal faturaAtual, BigDecimal limiteUtilizado, String statusFatura,
+                           LocalDate fechamento, LocalDate vencimento) {}
 
     record TransacaoPluggy(String idExterno, String descricao, BigDecimal valor, String tipo, LocalDate data,
                            String conta, String categoriaPluggy, String status) {}
@@ -377,9 +397,10 @@ public class PluggyService {
 
     private Map<String, Object> sincronizarComPluggyReal(String itemId) throws Exception {
         LocalDateTime agora = LocalDateTime.now(clock);
+        LocalDate hoje = agora.toLocalDate();
         ItemPluggy registro = itemRepository.findById(itemId).orElse(null);
         boolean primeira = registro == null || registro.getUltimaSincronizacao() == null;
-        LocalDate de = LocalDate.now(clock).minusDays(primeira ? diasPrimeiraSincronizacao : diasSincronizacao);
+        LocalDate de = hoje.minusDays(primeira ? diasPrimeiraSincronizacao : diasSincronizacao);
 
         // 1. Leitura na Pluggy (fora de transacao)
         String apiKey = autenticarPluggy();
@@ -396,31 +417,62 @@ public class PluggyService {
         // Ids repetidos na resposta violariam o UNIQUE (item_id, id_externo); fica o primeiro.
         Set<String> contasLidas = new HashSet<>();
         List<ContaPluggy> contas = new ArrayList<>();
+        List<TransacaoPluggy> transacoes = new ArrayList<>();
+        int ignoradas = 0;
+
         for (JsonNode acc : contasJson) {
             String id = acc.path("id").asText("");
             if (id.isBlank() || !contasLidas.add(id)) continue;
             boolean credito = "CREDIT".equalsIgnoreCase(acc.path("type").asText("BANK"));
             String nome = primeiroPreenchido(acc.path("marketingName").asText(""), acc.path("name").asText(""), "Conta");
+            String rotulo = rotuloConta(instituicao, credito, acc.path("number").asText(""));
             BigDecimal balance = moeda(acc.path("balance").asDouble(0.0));
             JsonNode cd = acc.path("creditData");
             BigDecimal limiteDisp = credito && cd.hasNonNull("availableCreditLimit")
                     ? moeda(cd.path("availableCreditLimit").asDouble()) : null;
             LocalDate fechamento = credito ? dataTransacao(cd.path("balanceCloseDate").asText(""), clock.getZone()) : null;
             LocalDate vencimento = credito ? dataTransacao(cd.path("balanceDueDate").asText(""), clock.getZone()) : null;
-            contas.add(new ContaPluggy(id, credito, nome, rotuloConta(instituicao, credito, acc.path("number").asText("")),
-                    credito ? null : balance,
-                    credito ? moeda(cd.path("creditLimit").asDouble(0.0)) : null,
-                    credito ? balance : null,
-                    limiteDisp, fechamento, vencimento));
-        }
 
-        List<TransacaoPluggy> transacoes = new ArrayList<>();
-        int ignoradas = 0;
-        for (ContaPluggy conta : contas) {
-            for (JsonNode tx : consultarTransacoes(apiKey, conta.id(), de)) {
-                TransacaoPluggy t = lerTransacao(tx, conta.credito(), conta.rotulo(), clock.getZone());
-                if (t == null) ignoradas++;
-                else transacoes.add(t);
+            if (credito) {
+                List<FaturaPluggy> faturas = consultarFaturas(apiKey, id);
+                LocalDate ultimoFechamento = faturas.stream()
+                        .map(PluggyService::fechamentoEfetivo)
+                        .filter(Objects::nonNull)
+                        .max(Comparator.naturalOrder())
+                        .orElse(null);
+                LocalDate deConta = (ultimoFechamento != null && ultimoFechamento.isBefore(de)
+                        && !ultimoFechamento.isBefore(hoje.minusDays(45))) ? ultimoFechamento : de;
+
+                List<TxCartaoBruta> txBrutas = new ArrayList<>();
+                for (JsonNode tx : consultarTransacoes(apiKey, id, deConta)) {
+                    TxCartaoBruta bruta = lerTransacaoCartaoBruta(tx, clock.getZone());
+                    if (bruta != null) txBrutas.add(bruta);
+                    TransacaoPluggy t = lerTransacao(tx, true, rotulo, clock.getZone());
+                    if (t == null) ignoradas++;
+                    else transacoes.add(t);
+                }
+
+                FaturaResolvida resolvida = resolverFaturaCartao(hoje, balance, fechamento, vencimento, faturas, txBrutas);
+                log.info("Cartao sincronizado: statusFatura={}, faturasRecebidas={}, faturaAtual={}, limiteUtilizado={}, fechamento={}, vencimento={}",
+                        resolvida.statusFatura(), faturas.size(), resolvida.faturaAtual(), resolvida.limiteUtilizado(),
+                        resolvida.fechamento(), resolvida.vencimento());
+                contas.add(new ContaPluggy(id, true, nome, rotulo,
+                        null,
+                        moeda(cd.path("creditLimit").asDouble(0.0)),
+                        resolvida.faturaAtual(),
+                        resolvida.limiteUtilizado(),
+                        resolvida.statusFatura(),
+                        limiteDisp,
+                        resolvida.fechamento(),
+                        resolvida.vencimento()));
+            } else {
+                for (JsonNode tx : consultarTransacoes(apiKey, id, de)) {
+                    TransacaoPluggy t = lerTransacao(tx, false, rotulo, clock.getZone());
+                    if (t == null) ignoradas++;
+                    else transacoes.add(t);
+                }
+                contas.add(new ContaPluggy(id, false, nome, rotulo,
+                        balance, null, null, null, null, null, null, null));
             }
         }
 
@@ -464,6 +516,8 @@ public class PluggyService {
                 c.setSaldo(cp.saldo());
                 c.setLimiteCredito(cp.limite());
                 c.setFaturaAtual(cp.fatura());
+                c.setLimiteUtilizado(cp.limiteUtilizado());
+                c.setStatusFatura(cp.statusFatura());
                 c.setLimiteDisponivel(cp.limiteDisponivel());
                 c.setFechamentoFatura(cp.fechamentoFatura());
                 c.setVencimentoFatura(cp.vencimentoFatura());
@@ -603,6 +657,244 @@ public class PluggyService {
         return new TransacaoPluggy(id.isBlank() ? null : "pluggy:" + id, descricao, valor,
                 tipoTransacao(tx.path("type").asText(""), cartao, amount), data, conta,
                 mapearCategoriaPluggy(categoriaBruta), normalizarStatus(tx.path("status").asText("")));
+    }
+
+    private List<FaturaPluggy> consultarFaturas(String apiKey, String accountId) {
+        try {
+            List<JsonNode> itens = consultarTodas(apiKey, "/bills?accountId=" + URLEncoder.encode(accountId, StandardCharsets.UTF_8));
+            List<FaturaPluggy> faturas = new ArrayList<>(itens.size());
+            for (JsonNode b : itens) {
+                String id = b.path("id").asText("");
+                LocalDate fechamento = dataTransacao(b.path("billClosingDate").asText(""), clock.getZone());
+                LocalDate vencimento = dataTransacao(b.path("dueDate").asText(""), clock.getZone());
+                BigDecimal total = b.hasNonNull("totalAmount") ? moeda(b.path("totalAmount").asDouble()) : null;
+                BigDecimal pago = BigDecimal.ZERO;
+                JsonNode payments = b.path("payments");
+                if (payments.isArray()) {
+                    for (JsonNode p : payments) {
+                        if (p.hasNonNull("amount")) {
+                            pago = pago.add(moeda(Math.abs(p.path("amount").asDouble(0.0))));
+                        }
+                    }
+                }
+                faturas.add(new FaturaPluggy(id, fechamento, vencimento, total, pago));
+            }
+            return faturas;
+        } catch (Exception e) {
+            log.debug("Faturas /bills indisponiveis para conta {}: {}", accountId, e.getMessage());
+            return List.of();
+        }
+    }
+
+    static YearMonth parseMesFatura(String bruto) {
+        if (bruto == null || bruto.length() < 7) return null;
+        try {
+            return YearMonth.parse(bruto.substring(0, 7));
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
+    }
+
+    static TxCartaoBruta lerTransacaoCartaoBruta(JsonNode tx, ZoneId zona) {
+        String descricao = truncarDescricao(primeiroPreenchido(tx.path("description").asText(""), "Transação bancária"));
+        JsonNode valorNode = tx.hasNonNull("amountInAccountCurrency") ? tx.get("amountInAccountCurrency") : tx.path("amount");
+        double amount = valorNode.asDouble(0.0);
+        BigDecimal valor = moeda(Math.abs(amount));
+        if (valor.signum() == 0) return null;
+        String categoriaBruta = tx.path("category").asText("");
+        String categoriaPluggy = ExtratoParser.normalizar(categoriaBruta);
+        if (categoriaPluggy.contains("same person transfer")) return null;
+        LocalDate data = dataTransacao(tx.path("date").asText(""), zona);
+        if (data == null) return null;
+        boolean pagamento = CategorizadorLancamentos.ehPagamentoFatura(descricao)
+                || categoriaPluggy.contains("credit card payment");
+        String tipo = tipoTransacao(tx.path("type").asText(""), true, amount);
+        BigDecimal valorAssinado = "SAIDA".equals(tipo) ? valor : valor.negate();
+        JsonNode meta = tx.path("creditCardMetadata");
+        String billId = meta.path("billId").isTextual() ? meta.path("billId").asText("").trim() : "";
+        if (billId.isEmpty()) billId = null;
+        YearMonth forecast = parseMesFatura(meta.path("billForecastDate").asText(""));
+        return new TxCartaoBruta(valorAssinado, data, normalizarStatus(tx.path("status").asText("")),
+                billId, forecast, pagamento);
+    }
+
+    static FaturaResolvida resolverFaturaCartao(LocalDate hoje, BigDecimal balanceConta, LocalDate closeConta,
+                                                LocalDate dueConta, List<FaturaPluggy> faturas,
+                                                List<TxCartaoBruta> transacoesCartao) {
+        BigDecimal limiteUtilizado = balanceConta == null || balanceConta.signum() < 0 ? BigDecimal.ZERO : balanceConta;
+        List<FaturaPluggy> listaFaturas = faturas == null ? List.of() : faturas;
+        List<TxCartaoBruta> txs = transacoesCartao == null ? List.of() : transacoesCartao;
+
+        // Prioridade 1: fatura ativa nao paga em /bills
+        Optional<FaturaPluggy> ativaOpt = listaFaturas.stream()
+                .filter(f -> (f.vencimento() != null && !f.vencimento().isBefore(hoje))
+                        || (f.fechamento() != null && !f.fechamento().isBefore(hoje)))
+                .filter(f -> !faturaPaga(f, ehFaturaAberta(f, hoje), txs))
+                .min(Comparator.comparing(FaturaPluggy::vencimento, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(FaturaPluggy::fechamento, Comparator.nullsLast(Comparator.naturalOrder())));
+
+        if (ativaOpt.isPresent()) {
+            FaturaPluggy f = ativaOpt.get();
+            boolean aberta = ehFaturaAberta(f, hoje);
+            BigDecimal restante = f.saldoRestante();
+            LocalDate fech = f.fechamento() != null ? f.fechamento() : closeConta;
+            LocalDate venc = f.vencimento() != null ? f.vencimento() : dueConta;
+            if (aberta && restante.signum() == 0) {
+                Set<String> idsAnterioresFechadas = listaFaturas.stream()
+                        .filter(b -> b != f && !ehFaturaAberta(b, hoje))
+                        .map(FaturaPluggy::id)
+                        .filter(id -> id != null && !id.isBlank())
+                        .collect(Collectors.toSet());
+                LocalDate fechAnterior = listaFaturas.stream()
+                        .filter(b -> b != f && !ehFaturaAberta(b, hoje))
+                        .max(Comparator.comparing(FaturaPluggy::vencimento, Comparator.nullsFirst(Comparator.naturalOrder()))
+                                .thenComparing(FaturaPluggy::fechamento, Comparator.nullsFirst(Comparator.naturalOrder())))
+                        .map(PluggyService::fechamentoEfetivo)
+                        .orElse(null);
+                Optional<BigDecimal> estimada = estimarValorCicloAberto(hoje, fechAnterior, fech, idsAnterioresFechadas, txs);
+                if (estimada.isPresent() && estimada.get().signum() > 0) {
+                    return new FaturaResolvida(estimada.get(), limiteUtilizado, "ESTIMADA", fech, venc);
+                }
+                return new FaturaResolvida(restante, limiteUtilizado, "ABERTA", fech, venc);
+            }
+            return new FaturaResolvida(restante, limiteUtilizado, aberta ? "ABERTA" : "FECHADA", fech, venc);
+        }
+
+        // Prioridade 2: /bills so retornou faturas fechadas/passadas (padrao Open Finance Brasil)
+        if (!listaFaturas.isEmpty()) {
+            FaturaPluggy ultimaFechada = listaFaturas.stream()
+                    .max(Comparator.comparing(FaturaPluggy::vencimento, Comparator.nullsFirst(Comparator.naturalOrder()))
+                            .thenComparing(FaturaPluggy::fechamento, Comparator.nullsFirst(Comparator.naturalOrder())))
+                    .orElseThrow();
+            LocalDate fechamentoAnterior = fechamentoEfetivo(ultimaFechada);
+            LocalDate fechamentoAtual = closeConta != null && !closeConta.isBefore(hoje)
+                    ? closeConta : projetarData(fechamentoAnterior, hoje, null);
+            LocalDate vencimentoAtual = dueConta != null && !dueConta.isBefore(hoje)
+                    ? dueConta : projetarData(ultimaFechada.vencimento(), hoje, fechamentoAtual);
+
+            if (txs.isEmpty() && limiteUtilizado.signum() > 0) {
+                return new FaturaResolvida(limiteUtilizado, limiteUtilizado, "LIMITE_UTILIZADO",
+                        fechamentoAtual, vencimentoAtual);
+            }
+
+            Set<String> idsFechadas = listaFaturas.stream()
+                    .map(FaturaPluggy::id)
+                    .filter(id -> id != null && !id.isBlank())
+                    .collect(Collectors.toSet());
+            BigDecimal estimada = estimarValorCicloAberto(hoje, fechamentoAnterior, fechamentoAtual, idsFechadas, txs)
+                    .orElse(BigDecimal.ZERO);
+            return new FaturaResolvida(estimada, limiteUtilizado, "ESTIMADA", fechamentoAtual, vencimentoAtual);
+        }
+
+        // Prioridade 3: /bills vazio ou indisponivel
+        List<TxCartaoBruta> naoPagamentos = txs.stream().filter(t -> !t.pagamentoFatura()).toList();
+        YearMonth mesAtual = YearMonth.from(hoje);
+        List<YearMonth> mesesForecast = naoPagamentos.stream()
+                .map(TxCartaoBruta::billForecastMonth)
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        boolean temFuturo = mesesForecast.stream().anyMatch(m -> m.isAfter(mesAtual));
+        if (mesesForecast.size() > 1 || temFuturo) {
+            YearMonth mesAlvo = mesesForecast.stream()
+                    .filter(m -> !m.isBefore(mesAtual))
+                    .findFirst()
+                    .orElse(mesesForecast.get(0));
+            LocalDate limiteSemForecast = closeConta != null ? closeConta : mesAtual.atEndOfMonth();
+            BigDecimal soma = BigDecimal.ZERO;
+            for (TxCartaoBruta t : naoPagamentos) {
+                if (t.billForecastMonth() != null) {
+                    if (t.billForecastMonth().equals(mesAlvo)) soma = soma.add(t.valorAssinado());
+                } else if ("PENDING".equalsIgnoreCase(t.status()) && t.data() != null && !t.data().isAfter(limiteSemForecast)) {
+                    soma = soma.add(t.valorAssinado());
+                }
+            }
+            if (soma.signum() < 0) soma = BigDecimal.ZERO;
+            return new FaturaResolvida(soma, limiteUtilizado, "ESTIMADA", closeConta, dueConta);
+        }
+
+        return new FaturaResolvida(limiteUtilizado, limiteUtilizado, "LIMITE_UTILIZADO", closeConta, dueConta);
+    }
+
+    private static boolean ehFaturaAberta(FaturaPluggy f, LocalDate hoje) {
+        if (f.fechamento() != null) return !f.fechamento().isBefore(hoje);
+        return f.vencimento() != null && f.vencimento().isAfter(hoje.plusDays(10));
+    }
+
+    private static boolean faturaPaga(FaturaPluggy f, boolean aberta, List<TxCartaoBruta> txs) {
+        if (f.paga()) return true;
+        if (!aberta && f.total() != null && f.total().signum() <= 0) return true;
+        if (f.fechamento() == null || f.total() == null || f.total().signum() <= 0) return false;
+        return txs.stream().anyMatch(t -> t.pagamentoFatura()
+                && t.data() != null
+                && t.data().isAfter(f.fechamento())
+                && t.valorAssinado().abs().compareTo(f.total()) >= 0);
+    }
+
+    private static LocalDate fechamentoEfetivo(FaturaPluggy f) {
+        if (f.fechamento() != null) return f.fechamento();
+        return f.vencimento() != null ? f.vencimento().minusDays(7) : null;
+    }
+
+    private static LocalDate projetarData(LocalDate base, LocalDate minimo, LocalDate piso) {
+        if (base == null) return null;
+        for (int i = 0; i <= 24; i++) {
+            LocalDate cand = base.plusMonths(i);
+            if (!cand.isBefore(minimo) && (piso == null || !cand.isBefore(piso))) return cand;
+        }
+        return null;
+    }
+
+    private static Optional<BigDecimal> estimarValorCicloAberto(LocalDate hoje, LocalDate fechamentoAnterior,
+                                                              LocalDate fechamentoAtual, Set<String> idsFechadas,
+                                                              List<TxCartaoBruta> txs) {
+        if (txs.isEmpty()) return Optional.empty();
+        boolean bancoPreencheBillId = !idsFechadas.isEmpty()
+                && txs.stream().anyMatch(t -> t.billId() != null && idsFechadas.contains(t.billId()));
+        List<TxCartaoBruta> candidatas = txs.stream()
+                .filter(t -> !t.pagamentoFatura())
+                .filter(t -> t.billId() == null || !idsFechadas.contains(t.billId()))
+                .toList();
+        if (candidatas.isEmpty()) return Optional.of(BigDecimal.ZERO);
+
+        LocalDate maxData = fechamentoAtual != null ? fechamentoAtual : hoje.plusDays(31);
+        YearMonth mesAtual = YearMonth.from(hoje);
+        List<YearMonth> mesesForecast = candidatas.stream()
+                .map(TxCartaoBruta::billForecastMonth)
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+
+        BigDecimal soma = BigDecimal.ZERO;
+        if (!mesesForecast.isEmpty()) {
+            YearMonth mesAlvo = mesesForecast.stream()
+                    .filter(m -> !m.isBefore(mesAtual))
+                    .findFirst()
+                    .orElse(mesesForecast.get(0));
+            for (TxCartaoBruta t : candidatas) {
+                if (t.billForecastMonth() != null) {
+                    if (t.billForecastMonth().equals(mesAlvo)) soma = soma.add(t.valorAssinado());
+                } else if (naJanelaCiclo(t.data(), fechamentoAnterior, maxData, bancoPreencheBillId)) {
+                    soma = soma.add(t.valorAssinado());
+                }
+            }
+        } else {
+            for (TxCartaoBruta t : candidatas) {
+                if (naJanelaCiclo(t.data(), fechamentoAnterior, maxData, bancoPreencheBillId)) {
+                    soma = soma.add(t.valorAssinado());
+                }
+            }
+        }
+        return Optional.of(soma.signum() > 0 ? soma : BigDecimal.ZERO);
+    }
+
+    private static boolean naJanelaCiclo(LocalDate data, LocalDate fechamentoAnterior,
+                                         LocalDate maxData, boolean incluirDiaFechamentoAnterior) {
+        if (data == null || data.isAfter(maxData)) return false;
+        if (fechamentoAnterior == null) return true;
+        return incluirDiaFechamentoAnterior ? !data.isBefore(fechamentoAnterior) : data.isAfter(fechamentoAnterior);
     }
 
     /**
@@ -793,12 +1085,12 @@ public class PluggyService {
             Existentes<ContaConectada> existentesContas = indexarContas(itemId);
             Set<String> contasVistas = new HashSet<>();
             upsertContaMock(existentesContas, contasVistas, itemId, prefixo + "c1", "Nubank", "Conta Corrente Nubank",
-                    "CORRENTE", new BigDecimal("3450.80"), null, null, null, null, null, "Nubank", agora);
+                    "CORRENTE", new BigDecimal("3450.80"), null, null, null, null, null, null, null, "Nubank", agora);
             upsertContaMock(existentesContas, contasVistas, itemId, prefixo + "c2", "Nubank", "Cartão de Crédito Ultravioleta",
                     "CARTAO_CREDITO", null, new BigDecimal("15000.00"), new BigDecimal("1820.45"),
-                    new BigDecimal("13179.55"), hoje.plusDays(6), hoje.plusDays(13), "Nubank", agora);
+                    new BigDecimal("1820.45"), "ABERTA", new BigDecimal("13179.55"), hoje.plusDays(6), hoje.plusDays(13), "Nubank", agora);
             upsertContaMock(existentesContas, contasVistas, itemId, prefixo + "c3", "Itaú", "Itaú Uniclass",
-                    "CORRENTE", new BigDecimal("1280.00"), null, null, null, null, null, "Itaú", agora);
+                    "CORRENTE", new BigDecimal("1280.00"), null, null, null, null, null, null, null, "Itaú", agora);
             removerContasAusentes(existentesContas, contasVistas);
 
             // 2. Investimentos
@@ -834,8 +1126,9 @@ public class PluggyService {
 
     private void upsertContaMock(Existentes<ContaConectada> existentes, Set<String> vistos, String itemId, String idExterno,
                                  String instituicao, String nome, String tipo, BigDecimal saldo,
-                                 BigDecimal limite, BigDecimal fatura, BigDecimal limiteDisponivel,
-                                 LocalDate fechamento, LocalDate vencimento, String rotuloConta, LocalDateTime agora) {
+                                 BigDecimal limite, BigDecimal fatura, BigDecimal limiteUtilizado, String statusFatura,
+                                 BigDecimal limiteDisponivel, LocalDate fechamento, LocalDate vencimento,
+                                 String rotuloConta, LocalDateTime agora) {
         ContaConectada c = existentes.porId.getOrDefault(idExterno, new ContaConectada());
         c.setItemId(itemId);
         c.setIdExterno(idExterno);
@@ -845,6 +1138,8 @@ public class PluggyService {
         c.setSaldo(saldo);
         c.setLimiteCredito(limite);
         c.setFaturaAtual(fatura);
+        c.setLimiteUtilizado(limiteUtilizado);
+        c.setStatusFatura(statusFatura);
         c.setLimiteDisponivel(limiteDisponivel);
         c.setFechamentoFatura(fechamento);
         c.setVencimentoFatura(vencimento);

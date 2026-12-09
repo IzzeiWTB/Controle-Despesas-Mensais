@@ -96,8 +96,9 @@ public class ResumoService {
             if ("CARTAO_CREDITO".equals(c.getTipo())) {
                 quantidadeCartoes++;
                 BigDecimal fatura = positivo(c.getFaturaAtual());
+                BigDecimal utilizado = limiteUtilizadoCartao(c, fatura);
                 faturas = faturas.add(fatura);
-                limiteDisponivel = limiteDisponivel.add(limiteDisponivelCartao(c, fatura));
+                limiteDisponivel = limiteDisponivel.add(limiteDisponivelCartao(c, utilizado));
             } else {
                 quantidadeContas++;
                 if (c.getSaldo() != null) saldoContas = saldoContas.add(c.getSaldo());
@@ -128,21 +129,24 @@ public class ResumoService {
                         .thenComparing(c -> c.getNome() == null ? "" : c.getNome()))
                 .toList();
 
-        BigDecimal totalFaturas = BigDecimal.ZERO, limiteTotal = BigDecimal.ZERO, limiteDisponivelTotal = BigDecimal.ZERO;
+        BigDecimal totalFaturas = BigDecimal.ZERO, limiteTotal = BigDecimal.ZERO,
+                limiteDisponivelTotal = BigDecimal.ZERO, limiteUtilizadoTotal = BigDecimal.ZERO;
         List<Map<String, Object>> listaCartoes = new ArrayList<>(cartoesOrdenados.size());
         for (ContaConectada c : cartoesOrdenados) {
             BigDecimal fatura = positivo(c.getFaturaAtual());
+            BigDecimal utilizado = limiteUtilizadoCartao(c, fatura);
             BigDecimal limite = c.getLimiteCredito();
             BigDecimal disponivel = c.getLimiteDisponivel() != null
                     ? positivo(c.getLimiteDisponivel())
-                    : (limite != null ? positivo(limite.subtract(fatura)) : null);
+                    : (limite != null ? positivo(limite.subtract(utilizado)) : null);
             double percentualUso = limite != null && limite.signum() > 0
-                    ? fatura.multiply(BigDecimal.valueOf(100)).divide(limite, 1, RoundingMode.HALF_UP).doubleValue()
+                    ? utilizado.multiply(BigDecimal.valueOf(100)).divide(limite, 1, RoundingMode.HALF_UP).doubleValue()
                     : 0.0;
 
             totalFaturas = totalFaturas.add(fatura);
+            limiteUtilizadoTotal = limiteUtilizadoTotal.add(utilizado);
             if (limite != null) limiteTotal = limiteTotal.add(positivo(limite));
-            limiteDisponivelTotal = limiteDisponivelTotal.add(limiteDisponivelCartao(c, fatura));
+            limiteDisponivelTotal = limiteDisponivelTotal.add(limiteDisponivelCartao(c, utilizado));
 
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", c.getId());
@@ -150,6 +154,8 @@ public class ResumoService {
             item.put("nome", c.getNome());
             item.put("rotuloConta", c.getRotuloConta() != null && !c.getRotuloConta().isBlank() ? c.getRotuloConta() : c.getInstituicao());
             item.put("faturaAtual", fatura);
+            item.put("limiteUtilizado", utilizado);
+            item.put("statusFatura", c.getStatusFatura());
             item.put("limiteCredito", limite);
             item.put("limiteDisponivel", disponivel);
             item.put("percentualUso", percentualUso);
@@ -163,14 +169,19 @@ public class ResumoService {
         f.put("total", totalFaturas);
         f.put("limiteTotal", limiteTotal);
         f.put("limiteDisponivel", limiteDisponivelTotal);
+        f.put("limiteUtilizadoTotal", limiteUtilizadoTotal);
         f.put("quantidadeCartoes", listaCartoes.size());
         f.put("cartoes", listaCartoes);
         return f;
     }
 
-    private static BigDecimal limiteDisponivelCartao(ContaConectada c, BigDecimal fatura) {
+    private static BigDecimal limiteUtilizadoCartao(ContaConectada c, BigDecimal fatura) {
+        return c.getLimiteUtilizado() != null ? positivo(c.getLimiteUtilizado()) : fatura;
+    }
+
+    private static BigDecimal limiteDisponivelCartao(ContaConectada c, BigDecimal utilizado) {
         if (c.getLimiteDisponivel() != null) return positivo(c.getLimiteDisponivel());
-        if (c.getLimiteCredito() != null) return positivo(c.getLimiteCredito().subtract(fatura));
+        if (c.getLimiteCredito() != null) return positivo(c.getLimiteCredito().subtract(utilizado));
         return BigDecimal.ZERO;
     }
 

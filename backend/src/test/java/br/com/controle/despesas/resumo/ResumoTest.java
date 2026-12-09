@@ -226,6 +226,37 @@ class ResumoTest {
                 .andExpect(jsonPath("$.faturas.cartoes[1].percentualUso").value(30.0));
     }
 
+    @Test void faturasUsaFaturaAtualSeparadaDeLimiteUtilizadoENaProjecao() throws Exception {
+        contas.findAll().stream()
+                .filter(c -> "CARTAO_CREDITO".equals(c.getTipo()))
+                .forEach(contas::delete);
+
+        ContaConectada itau = new ContaConectada();
+        itau.setItemId("item-itau"); itau.setInstituicao("Itau"); itau.setNome("Itau Click"); itau.setTipo("CARTAO_CREDITO");
+        itau.setFaturaAtual(new BigDecimal("382.00"));
+        itau.setLimiteUtilizado(new BigDecimal("750.00"));
+        itau.setStatusFatura("ABERTA");
+        itau.setLimiteCredito(new BigDecimal("969.00"));
+        itau.setLimiteDisponivel(new BigDecimal("219.00"));
+        itau.setFechamentoFatura(LocalDate.of(2026, 10, 28));
+        itau.setVencimentoFatura(LocalDate.of(2026, 11, 5));
+        itau.setRotuloConta("Itau · cartão 2210");
+        contas.save(itau);
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10").header("X-API-Key", KEY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.patrimonio.faturasAbertas").value(382.0))
+                .andExpect(jsonPath("$.patrimonio.limiteDisponivel").value(219.0))
+                .andExpect(jsonPath("$.saldoPrevistoFimMes").value(-1237.9))
+                .andExpect(jsonPath("$.faturas.total").value(382.0))
+                .andExpect(jsonPath("$.faturas.limiteUtilizadoTotal").value(750.0))
+                .andExpect(jsonPath("$.faturas.limiteDisponivel").value(219.0))
+                .andExpect(jsonPath("$.faturas.cartoes[0].faturaAtual").value(382.0))
+                .andExpect(jsonPath("$.faturas.cartoes[0].limiteUtilizado").value(750.0))
+                .andExpect(jsonPath("$.faturas.cartoes[0].statusFatura").value("ABERTA"))
+                .andExpect(jsonPath("$.faturas.cartoes[0].percentualUso").value(77.4));
+    }
+
     private void lancCategoria(String descricao, String valor, String tipo, String data, String categoria, String status) {
         Movimentacao m = new Movimentacao();
         m.setDescricao(descricao); m.setValor(new BigDecimal(valor)); m.setTipo(tipo);

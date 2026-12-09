@@ -424,12 +424,13 @@ test('mobile 360px and 375px layout, bottom navigation, long bank names, and zer
     await expect(page.locator('#mobile-nav')).toBeVisible();
     await expect(page.locator('#overview')).toBeVisible();
 
-    const checkSelectors = '.transaction, .amount, [data-edit], #add, #type-filter, #account-filter, .ledger-bar, .cf-card, .bills-card, .bill-card, .bill-filter-btn, #theme-toggle, .day-group-head, .of-card, .of-tag, .overview-grid article, .insight-pill, #mobile-nav, #mobile-nav button, .goal, .account-item, .budget';
+    const checkSelectors = '.transaction, .amount, [data-edit], #add, #type-filter, #account-filter, .ledger-bar, .cf-card, .bills-card, .bill-card, .bill-status, .bill-filter-btn, #theme-toggle, .day-group-head, .of-card, .of-tag, .overview-grid article, .insight-pill, #mobile-nav, #mobile-nav button, .goal, .account-item, .budget';
 
     // Tab: Inicio (Fatura atual + top 6 items + Ver todos)
     await expect(page.locator('#bills-section')).toBeVisible();
     await expect(page.locator('#bills-section')).toContainText('Fatura atual');
     await expect(page.locator('#bills-list')).toContainText('Cartão de Crédito Ultravioleta');
+    await expect(page.locator('#bills-list .bill-status')).toContainText('Aberta');
     await expect(page.locator('#bills-list')).toContainText('1.820,45');
     await expect(page.locator('#bills-list')).toContainText('Fecha');
     await expect(page.locator('#bills-list')).toContainText('Vence');

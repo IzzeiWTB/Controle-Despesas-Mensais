@@ -12,6 +12,31 @@ Referências de produto: Pierre brasileiro (CloudWalk, pierre.finance) e MultiCa
 - Não declarar recursos prontos apenas porque existem botões. Verificar API, persistência e interface.
 - Preservar alterações locais anteriores do usuário; não incluir `.codex/`, `.github/` ou outros arquivos indiscriminadamente em commits.
 
+## Correção Fatura real dos cartões via Pluggy `/bills` (`v12`) — 09/12/2026
+
+Pedido do titular: a fatura atual exibida estava errada (ex.: Itaú mostrando `R$ 750`, correspondente ao limite total comprometido com parcelas/transações futuras, enquanto a fatura aberta real era `R$ 382,00`).
+
+Causa identificada: nos conectores Open Finance da Pluggy, `account.balance` de cartões representa o **limite utilizado total** (fatura aberta + parcelas futuras/refinanciamentos) e `creditData.balanceCloseDate` costuma vir `null`; o app ainda não consultava `GET /bills?accountId=...` nem `creditCardMetadata` (`billId`, `billForecastDate`).
+
+Implementado:
+- Migração `V9__fatura_real_e_limite_utilizado.sql` (`limite_utilizado` e `status_fatura` em `conta_conectada`), `ContaConectada` e `MigracaoFlywayTest` v9.
+- `PluggyService`: consulta `GET /bills?accountId=...` (paginado) e lê `creditCardMetadata.billId` / `billForecastDate` nas transações de `/v2/transactions` (estendendo `deConta` até `ultimoFechamento` se estiver entre 35 e 45 dias atrás). Resolve a fatura por prioridades:
+  1. Fatura ativa não paga em `/bills` (`ABERTA` ou `FECHADA` descontando `payments` e pagamento identificado pós-fechamento; se `ABERTA` vier zerada, estima pelo ciclo aberto);
+  2. Bancos Open Finance sem fatura aberta em `/bills`: exclui transações com `billId` fechado, pagamentos de fatura e parcelas de ciclos futuros (`billForecastDate`), soma compras líquidas de estornos do ciclo aberto e projeta `fechamentoFatura`/`vencimentoFatura` (`ESTIMADA`);
+  3. `/bills` vazio com múltiplos `billForecastDate` futuros estima o ciclo atual (`ESTIMADA`), ou faz fallback para `LIMITE_UTILIZADO`. Grava `limiteUtilizado` (`account.balance`) separado de `faturaAtual`.
+- `ResumoService`: usa `faturaAtual` em `faturas.total`, `patrimonio.faturasAbertas` e `saldoPrevistoFimMes`; adiciona `limiteUtilizadoTotal` no bloco `faturas`, `limiteUtilizado` e `statusFatura` em cada cartão, e calcula `percentualUso` e fallback de `limiteDisponivel` sobre `limiteUtilizado`.
+- PWA (`private-app/{app.js,style.css,sw.js}` `clareza-privado-v12`, sincronizada para `backend/src/main/resources/static/` e Android): exibe badge de status da fatura (`.bill-status`: `Aberta`, `Fechada`, `Estimada`, `Limite usado`), e mostra `Limite usado: R$ ...` separadamente sempre que diferir da fatura atual.
+
+Verificado:
+- 98 testes de backend aprovados (`mvn clean package`, H2, incluindo 31 em `PluggySincronizacaoTest` com stub de `/bills` cobrindo `ABERTA`, `FECHADA` parcial, `ESTIMADA` com exclusão de `billId` fechado + parcela futura + estorno + projeção de datas, e fallback `LIMITE_UTILIZADO`, 9 em `ResumoTest` e `MigracaoFlywayTest` v9).
+- 12 testes E2E do Playwright aprovados (`npm run test:e2e`), validando badge `Aberta` e ausência de corte/overflow em `360×800` e `375×812`; capturas `test-results/mobile-inicio.png`, `mobile-bills-dark.png` e `mobile-contas.png` inspecionadas visualmente sem falhas.
+- `node scripts/sync-app.mjs`, `npm run check` e `git diff --cached --check` executados antes do commit.
+- APK recompilado via `npm --prefix mobile run apk` (`assembleDebug`, `testDebugUnitTest`, `lintDebug`, assinatura v1/v2 verificada e `sw.js` `v12` conferido nos assets), gerando `mobile/artifacts/Clareza-1.0-debug.apk` (`4.345.313` bytes, SHA-256 `2D9F0BCD8B433DAA2EAC2E004E255FF86A093CE292346D2EA5BB30AA8D257717`); não testado em emulador nem em telefone físico.
+
+Pendências:
+- Confirmar no Render o deploy da `main` aplicando `V9` no Neon e servindo `clareza-privado-v12`.
+- Clicar em **Contas → + Conectar banco → Sincronizar todos agora** no site ou no APK `v12` e conferir se a fatura atual do Itaú passa a bater com `R$ 382,00`.
+
 ## Entrega Fatura atual dos cartões — 09/12/2026
 
 Pedido do titular: exibir explicitamente a **fatura atual** dos cartões no app.

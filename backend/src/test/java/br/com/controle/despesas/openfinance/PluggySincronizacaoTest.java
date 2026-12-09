@@ -50,6 +50,11 @@ class PluggySincronizacaoTest {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/auth", ex -> responder(ex, 200, "{\"apiKey\":\"chave-stub\"}"));
             server.createContext("/accounts", ex -> responder(ex, statusContas, RESPOSTAS.getOrDefault("accounts", "{\"results\":[]}")));
+            server.createContext("/bills", ex -> {
+                String query = ex.getRequestURI().getQuery();
+                String conta = query.substring(query.indexOf("accountId=") + 10).split("&")[0];
+                responder(ex, 200, RESPOSTAS.getOrDefault("bills:" + conta, "{\"results\":[]}"));
+            });
             server.createContext("/investments", ex -> responder(ex, 200, RESPOSTAS.getOrDefault("investments", "{\"results\":[]}")));
             // Rota v1 descontinuada: a Pluggy responde 410 para chaves novas.
             server.createContext("/transactions", ex -> responder(ex, 410,
@@ -540,5 +545,77 @@ class PluggySincronizacaoTest {
         assertEquals(LocalDate.parse("2026-10-25"), cartao.getFechamentoFatura());
         assertEquals(LocalDate.parse("2026-11-02"), cartao.getVencimentoFatura());
         assertEquals("Nubank · cartão 4177", cartao.getRotuloConta());
+    }
+
+    @Test void faturaAbertaEmBillsSeparaFaturaAtualDoLimiteUtilizado() {
+        LocalDate hoje = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+        LocalDate fech = hoje.plusDays(12);
+        LocalDate venc = hoje.plusDays(19);
+        RESPOSTAS.put("item", "{\"id\":\"item-real\",\"status\":\"UPDATED\",\"connector\":{\"name\":\"Itau\"}}");
+        RESPOSTAS.put("accounts", "{\"results\":[{\"id\":\"acc-2\",\"name\":\"Itau Click\",\"number\":\"2210\",\"type\":\"CREDIT\",\"balance\":750.00,"
+                + "\"creditData\":{\"creditLimit\":969.00,\"availableCreditLimit\":219.00}}]}");
+        definir("bills:acc-2", "{\"id\":\"bill-open\",\"billClosingDate\":\"" + fech + "T00:00:00\",\"dueDate\":\"" + venc + "T00:00:00\",\"totalAmount\":382.00,\"payments\":[]}");
+
+        sincronizar("item-real");
+        ContaConectada cartao = contas.findByItemIdAndIdExterno("item-real", "acc-2").orElseThrow();
+        assertEquals(new BigDecimal("382.00"), cartao.getFaturaAtual());
+        assertEquals(new BigDecimal("750.00"), cartao.getLimiteUtilizado());
+        assertEquals("ABERTA", cartao.getStatusFatura());
+        assertEquals(fech, cartao.getFechamentoFatura());
+        assertEquals(venc, cartao.getVencimentoFatura());
+    }
+
+    @Test void faturaFechadaDescontaPagamentoParcial() {
+        LocalDate hoje = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+        LocalDate fech = hoje.minusDays(4);
+        LocalDate venc = hoje.plusDays(4);
+        RESPOSTAS.put("accounts", "{\"results\":[{\"id\":\"acc-2\",\"name\":\"Itau Click\",\"number\":\"2210\",\"type\":\"CREDIT\",\"balance\":750.00,"
+                + "\"creditData\":{\"creditLimit\":969.00,\"availableCreditLimit\":219.00}}]}");
+        definir("bills:acc-2", "{\"id\":\"bill-closed\",\"billClosingDate\":\"" + fech + "T00:00:00\",\"dueDate\":\"" + venc + "T00:00:00\",\"totalAmount\":500.00,"
+                + "\"payments\":[{\"id\":\"pay-1\",\"amount\":118.00}]}");
+
+        sincronizar("item-real");
+        ContaConectada cartao = contas.findByItemIdAndIdExterno("item-real", "acc-2").orElseThrow();
+        assertEquals(new BigDecimal("382.00"), cartao.getFaturaAtual());
+        assertEquals(new BigDecimal("750.00"), cartao.getLimiteUtilizado());
+        assertEquals("FECHADA", cartao.getStatusFatura());
+    }
+
+    @Test void bancoOpenFinanceSemFaturaAbertaEstimaCicloAtualPorTransacoes() {
+        LocalDate hoje = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+        LocalDate fechAnterior = hoje.minusDays(15);
+        LocalDate vencAnterior = hoje.minusDays(8);
+        java.time.YearMonth mesAtual = java.time.YearMonth.from(hoje);
+        java.time.YearMonth proxMes = mesAtual.plusMonths(1);
+
+        RESPOSTAS.put("accounts", "{\"results\":[{\"id\":\"acc-2\",\"name\":\"Itau Click\",\"number\":\"2210\",\"type\":\"CREDIT\",\"balance\":750.00,"
+                + "\"creditData\":{\"creditLimit\":969.00,\"availableCreditLimit\":219.00}}]}");
+        definir("bills:acc-2", "{\"id\":\"bill-prev\",\"billClosingDate\":\"" + fechAnterior + "T00:00:00\",\"dueDate\":\"" + vencAnterior + "T00:00:00\",\"totalAmount\":600.00,\"payments\":[]}");
+        definir("transactions:acc-2",
+                "{\"id\":\"t-old\",\"description\":\"Compra antiga\",\"amount\":600.00,\"type\":\"DEBIT\",\"date\":\"" + fechAnterior.minusDays(5) + "T00:00:00.000Z\",\"creditCardMetadata\":{\"billId\":\"bill-prev\"}}",
+                "{\"id\":\"t-pay\",\"description\":\"Pagamento de fatura\",\"amount\":-600.00,\"type\":\"CREDIT\",\"category\":\"Credit card payment\",\"date\":\"" + fechAnterior.plusDays(5) + "T00:00:00.000Z\"}",
+                "{\"id\":\"t-fut\",\"description\":\"Parcela futura 02/04\",\"amount\":368.00,\"type\":\"DEBIT\",\"date\":\"" + hoje.minusDays(2) + "T00:00:00.000Z\",\"creditCardMetadata\":{\"billForecastDate\":\"" + proxMes + "\"}}",
+                "{\"id\":\"t-ok1\",\"description\":\"Mercado\",\"amount\":220.00,\"type\":\"DEBIT\",\"date\":\"" + hoje.minusDays(3) + "T00:00:00.000Z\",\"creditCardMetadata\":{\"billForecastDate\":\"" + mesAtual + "\"}}",
+                "{\"id\":\"t-ok2\",\"description\":\"Farmacia\",\"amount\":200.00,\"type\":\"DEBIT\",\"date\":\"" + hoje.minusDays(1) + "T00:00:00.000Z\"}",
+                "{\"id\":\"t-est\",\"description\":\"Estorno parcial\",\"amount\":-38.00,\"type\":\"CREDIT\",\"date\":\"" + hoje + "T00:00:00.000Z\"}");
+
+        sincronizar("item-real");
+        ContaConectada cartao = contas.findByItemIdAndIdExterno("item-real", "acc-2").orElseThrow();
+        assertEquals(new BigDecimal("382.00"), cartao.getFaturaAtual());
+        assertEquals(new BigDecimal("750.00"), cartao.getLimiteUtilizado());
+        assertEquals("ESTIMADA", cartao.getStatusFatura());
+        assertEquals(fechAnterior.plusMonths(1), cartao.getFechamentoFatura());
+        assertEquals(vencAnterior.plusMonths(1), cartao.getVencimentoFatura());
+    }
+
+    @Test void cartaoSemBillsFazFallbackParaLimiteUtilizado() {
+        RESPOSTAS.put("accounts", "{\"results\":[{\"id\":\"acc-2\",\"name\":\"Cartao\",\"type\":\"CREDIT\",\"balance\":750.00,\"creditData\":{\"creditLimit\":969.00}}]}");
+        RESPOSTAS.put("bills:acc-2", "{\"results\":[]}");
+
+        sincronizar("item-real");
+        ContaConectada cartao = contas.findByItemIdAndIdExterno("item-real", "acc-2").orElseThrow();
+        assertEquals(new BigDecimal("750.00"), cartao.getFaturaAtual());
+        assertEquals(new BigDecimal("750.00"), cartao.getLimiteUtilizado());
+        assertEquals("LIMITE_UTILIZADO", cartao.getStatusFatura());
     }
 }
