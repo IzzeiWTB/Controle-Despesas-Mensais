@@ -60,6 +60,11 @@ public class Movimentacao {
     @Column(name = "criado_em")
     private LocalDateTime criadoEm;
 
+    /** Status do lancamento no banco (POSTED ou PENDING). Nulo para registros manuais/legados. */
+    @Pattern(regexp = "POSTED|PENDING")
+    @Column(length = 20)
+    private String status;
+
     @PrePersist
     void preencherCriadoEm() {
         if (criadoEm == null) criadoEm = LocalDateTime.now(RelogioConfig.FUSO);
@@ -89,4 +94,6 @@ public class Movimentacao {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public LocalDateTime getCriadoEm() { return criadoEm; }
     public void setCriadoEm(LocalDateTime criadoEm) { this.criadoEm = criadoEm; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
 }

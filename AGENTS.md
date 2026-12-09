@@ -12,6 +12,50 @@ Referências de produto: Pierre brasileiro (CloudWalk, pierre.finance) e MultiCa
 - Não declarar recursos prontos apenas porque existem botões. Verificar API, persistência e interface.
 - Preservar alterações locais anteriores do usuário; não incluir `.codex/`, `.github/` ou outros arquivos indiscriminadamente em commits.
 
+## Entrega Fatura atual dos cartões — 09/12/2026
+
+Pedido do titular: exibir explicitamente a **fatura atual** dos cartões no app.
+
+Implementado (acumulado com a entrega anterior):
+- Migração `V8__fatura_cartao_detalhes.sql` (`limite_disponivel`, `fechamento_fatura`, `vencimento_fatura`, `rotulo_conta` em `conta_conectada`); `ContaConectada`, `PluggyService` (leitura de `creditData.availableCreditLimit`, `balanceCloseDate`, `balanceDueDate` e `rotuloConta`; populado também no Sandbox) e `MigracaoFlywayTest` v8.
+- `ResumoService`: bloco `faturas` em `/api/resumo` (`total`, `limiteTotal`, `limiteDisponivel`, `quantidadeCartoes` e lista `cartoes` ordenada por `faturaAtual` decrescente, calculando `percentualUso` e usando `limiteDisponivel` da Pluggy com fallback `limiteCredito - faturaAtual`).
+- PWA (`private-app/{index.html,style.css,app.js,sw.js}` `clareza-privado-v11`, sincronizada para `backend/src/main/resources/static/` e Android):
+  - Card dedicado **Cartões de crédito · Fatura atual** (`#bills-section`) em **Início** (logo após os totais do mês), com fallback para `ofAccounts`, total consolidado, limite livre, cards por cartão (`Fecha DD/MM · Vence DD/MM`, destaque `.due-soon` até 5 dias, barra de uso de limite) e botão **Ver lançamentos →** que filtra direto no Extrato.
+  - Cards de cartão em **Contas e Cartões** também exibem `Disponível` e `Fecha · Vence`.
+
+Verificado:
+- 93 testes de backend aprovados (`mvn clean package` com H2 e relógio fixo em 20/10/2026, incluindo `MigracaoFlywayTest` v8, `PluggySincronizacaoTest.persisteDetalhesDaFaturaDoCartaoERotuloDaConta` e 8 em `ResumoTest`).
+- 12 testes E2E do Playwright aprovados (`npm run test:e2e`), validando `#bills-section`, datas de fechamento/vencimento, filtro **Ver lançamentos →** na aba `Extrato` e zero corte/overflow em `360×800` e `375×812`; capturas `test-results/mobile-inicio.png`, `mobile-bills-dark.png` e `mobile-contas.png` inspecionadas visualmente sem falhas.
+- `node scripts/sync-app.mjs`, `npm run check` e `git diff --check` aprovados sem erros.
+- APK recompilado via `npm --prefix mobile run apk` (`assembleDebug`, `testDebugUnitTest`, `lintDebug`, assinatura v1/v2 verificada e `app.js`/`style.css`/`sw.js` `v11` conferidos nos assets), gerando `mobile/artifacts/Clareza-1.0-debug.apk` (`4.345.313` bytes, SHA-256 `5DF5C6A3EA5A8B9A3D0071E22F9030D8FEE5E718D00EDDF65C89FC556AD9ED97`); não testado em emulador nem em telefone físico.
+
+Pendências:
+- Confirmar no Render o deploy da `main` para aplicar `V7` + `V8` no Neon e servir a `v11`.
+- Instalar o APK `v11` no celular e clicar em **Contas → + Conectar banco → Sincronizar todos agora** para preencher fechamento/vencimento dos cartões, atualizar `status` e reclassificar lançamentos antigos em `"Outros"`.
+
+## Entrega Fluxo de Caixa por Categoria, Novo Extrato e Modo Escuro — 09/12/2026
+
+Pedido do titular: incorporar visão inspirada no *Cash Flow* do MeuPluggy (despesas por categoria com barras coloridas, despesas futuras/pendentes, extrato mais prático com filtro por conta, navegação de mês e agrupamento por dia, e modo escuro opcional).
+
+Implementado:
+- Migração `V7__fluxo_caixa_status.sql`: coluna `movimentacao.status` (`POSTED`/`PENDING`, anulável) com índice; `Movimentacao`, `MovimentacaoController` (preserva `status` quando omitido no PUT), `MovimentacaoRepository` (`findByTipoOrderByDataDesc`, `findByTipoAndDataBetweenOrderByDataDesc`, `buscarDespesasFuturasOuPendentes`) e `MigracaoFlywayTest` v7.
+- Taxonomia e Pluggy: `GeminiService.CATEGORIAS_VALIDAS` e `categorizarHeuristica` ampliadas para 16 categorias (*Alimentação*, *Mercado*, *Transporte*, *Combustível*, *Veículo*, *Compras*, *Serviços*, *Assinaturas*, *Moradia*, *Saúde*, *Lazer*, *Educação*, *Pets*, *Impostos e taxas*, *Salário*, *Outros*); `CategorizadorLancamentos` prioriza histórico do usuário > categoria externa > heurística local > Gemini em lote; `PluggyService` mapeia categorias da Pluggy (`mapearCategoriaPluggy`), persiste `status` (`PENDING`→`POSTED`), e na ressincronização atualiza apenas `status` e lançamentos gravados em `"Outros"` (preservando categorias e descrições editadas manualmente).
+- Resumo (`ResumoController`, `ResumoService`): parâmetro `janela` (`MES`, `90D`, `TUDO`; inválida → 400) e objeto `fluxoCaixa` com `despesas` efetivadas e `despesasFuturas` (pendentes/futuras + previstos de saída deduplicados).
+- PWA (`private-app/{index.html,style.css,app.js,sw.js}` `clareza-privado-v10`, sincronizada para `backend/src/main/resources/static/` e Android):
+  - Cards *Despesas* (alternância `Mês` / `90 dias` / `Tudo`) e *Despesas futuras* com barras coloridas proporcionais por categoria (`#cashflow-section`).
+  - Extrato com setas de mês (`‹ Mês ›` + totais filtrados `↘`/`↗`), filtro por conta (`#account-filter`), botões pill (`Todos`/`Entradas`/`Despesas` em `#type-filter`), cabeçalhos agrupados por dia (`.day-group-head`) e badge `Pendente`.
+  - Tema claro/escuro persistido em `localStorage` (`#theme-toggle` `☀️`/`🌙`).
+
+Verificado:
+- 91 testes de backend aprovados (`mvn clean package` com H2 e relógio fixo em 20/10/2026, incluindo 7 em `ResumoTest` e novos testes de mapeamento/status/reclassificação em `PluggySincronizacaoTest` + `MigracaoFlywayTest` v7).
+- 12 testes E2E do Playwright aprovados (`npm run test:e2e`), cobrindo os cards de Fluxo de Caixa, alternância `Mês`/`90 dias`/`Tudo`, filtro por conta, pills, setas de mês, agrupamento por dia, badge `Pendente`, persistência do modo escuro e ausência de overflow/corte em `360×800`, `375×812` e `1280×800`; capturas `test-results/desktop-dark.png`, `mobile-dark.png`, `mobile-inicio.png` e `mobile-extrato.png` inspecionadas visualmente sem falhas após correção da classe `.summary-icon.expense`.
+- `node scripts/sync-app.mjs`, `npm run check` e `git diff --check` aprovados sem erros.
+- APK recompilado via `npm --prefix mobile run apk` (`assembleDebug`, `testDebugUnitTest`, `lintDebug`, assinatura v1/v2 verificada e `app.js`/`style.css`/`sw.js` `v10` conferidos nos assets), gerando `mobile/artifacts/Clareza-1.0-debug.apk` (`4.345.313` bytes, SHA-256 `6A5B69875992DF3CE651E1EC70F2F1991CFD59DBE8D62C0F0D5B88FD57BFFFB5`); não testado em emulador nem em telefone físico.
+
+Pendências:
+- Confirmar no Render o deploy da `main` para aplicar `V7` + `V8` no Neon e servir a `v11`.
+- Instalar o APK `v11` (inclui `v10`) no celular e clicar em **Contas → + Conectar banco → Sincronizar todos agora** para atualizar `status` e reclassificar lançamentos antigos em `"Outros"`.
+
 ## Entrega Redesign Mobile e correção CORS do Resumo — 08/12/2026
 
 Pedido do titular: corrigir o layout mobile no aplicativo Android/celular, que cortava valores, filtros e botões à direita em telas estreitas e apresentava navegação longa sem hierarquia.

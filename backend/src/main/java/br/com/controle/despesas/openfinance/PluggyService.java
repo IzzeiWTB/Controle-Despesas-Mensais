@@ -367,9 +367,11 @@ public class PluggyService {
     private record DetalheItem(String instituicao, String status, LocalDateTime consentimentoExpiraEm) {}
 
     private record ContaPluggy(String id, boolean credito, String nome, String rotulo,
-                               BigDecimal saldo, BigDecimal limite, BigDecimal fatura) {}
+                               BigDecimal saldo, BigDecimal limite, BigDecimal fatura,
+                               BigDecimal limiteDisponivel, LocalDate fechamentoFatura, LocalDate vencimentoFatura) {}
 
-    record TransacaoPluggy(String idExterno, String descricao, BigDecimal valor, String tipo, LocalDate data, String conta) {}
+    record TransacaoPluggy(String idExterno, String descricao, BigDecimal valor, String tipo, LocalDate data,
+                           String conta, String categoriaPluggy, String status) {}
 
     private record InvestimentoPluggy(String id, String instituicao, String nome, String tipo, BigDecimal valor, BigDecimal rentabilidade) {}
 
@@ -400,10 +402,16 @@ public class PluggyService {
             boolean credito = "CREDIT".equalsIgnoreCase(acc.path("type").asText("BANK"));
             String nome = primeiroPreenchido(acc.path("marketingName").asText(""), acc.path("name").asText(""), "Conta");
             BigDecimal balance = moeda(acc.path("balance").asDouble(0.0));
+            JsonNode cd = acc.path("creditData");
+            BigDecimal limiteDisp = credito && cd.hasNonNull("availableCreditLimit")
+                    ? moeda(cd.path("availableCreditLimit").asDouble()) : null;
+            LocalDate fechamento = credito ? dataTransacao(cd.path("balanceCloseDate").asText(""), clock.getZone()) : null;
+            LocalDate vencimento = credito ? dataTransacao(cd.path("balanceDueDate").asText(""), clock.getZone()) : null;
             contas.add(new ContaPluggy(id, credito, nome, rotuloConta(instituicao, credito, acc.path("number").asText("")),
                     credito ? null : balance,
-                    credito ? moeda(acc.path("creditData").path("creditLimit").asDouble(0.0)) : null,
-                    credito ? balance : null));
+                    credito ? moeda(cd.path("creditLimit").asDouble(0.0)) : null,
+                    credito ? balance : null,
+                    limiteDisp, fechamento, vencimento));
         }
 
         List<TransacaoPluggy> transacoes = new ArrayList<>();
@@ -433,11 +441,13 @@ public class PluggyService {
         }
 
         // 2. Categorizacao (fora de transacao; Gemini so para lancamentos ainda nao importados)
-        Set<String> jaImportados = idsExistentes(transacoes.stream().map(TransacaoPluggy::idExterno).filter(Objects::nonNull).toList());
+        Map<String, Movimentacao> jaImportados = movimentacoesExistentes(
+                transacoes.stream().map(TransacaoPluggy::idExterno).filter(Objects::nonNull).toList());
         List<String> categorias = categorizador.categorizar(
                 transacoes.stream().map(TransacaoPluggy::descricao).toList(),
                 transacoes.stream().map(TransacaoPluggy::tipo).toList(),
-                i -> transacoes.get(i).idExterno() == null || !jaImportados.contains(transacoes.get(i).idExterno()));
+                transacoes.stream().map(TransacaoPluggy::categoriaPluggy).toList(),
+                i -> transacoes.get(i).idExterno() == null || !jaImportados.containsKey(transacoes.get(i).idExterno()));
 
         // 3. Gravacao atomica
         final int totalIgnoradas = ignoradas;
@@ -454,6 +464,10 @@ public class PluggyService {
                 c.setSaldo(cp.saldo());
                 c.setLimiteCredito(cp.limite());
                 c.setFaturaAtual(cp.fatura());
+                c.setLimiteDisponivel(cp.limiteDisponivel());
+                c.setFechamentoFatura(cp.fechamentoFatura());
+                c.setVencimentoFatura(cp.vencimentoFatura());
+                c.setRotuloConta(limitar(cp.rotulo(), 60));
                 c.setAtualizadoEm(agora);
                 contaRepository.save(c);
                 contasVistas.add(cp.id());
@@ -464,7 +478,10 @@ public class PluggyService {
             int criadas = 0;
             for (int i = 0; i < transacoes.size(); i++) {
                 TransacaoPluggy t = transacoes.get(i);
-                if (importador.importar(t.descricao(), t.valor(), t.tipo(), t.data(), t.conta(), t.idExterno(), categorias.get(i))) criadas++;
+                if (importador.importar(t.descricao(), t.valor(), t.tipo(), t.data(), t.conta(),
+                        t.idExterno(), categorias.get(i), t.status())) {
+                    criadas++;
+                }
             }
 
             Existentes<Investimento> existentesInv = indexarInvestimentos(itemId);
@@ -524,6 +541,45 @@ public class PluggyService {
         }
     }
 
+    private static final List<Map.Entry<String, List<String>>> MAPA_CATEGORIAS_PLUGGY = List.of(
+            Map.entry("Combustível", List.of("gas stations", "fuel", "posto", "combustivel")),
+            Map.entry("Veículo", List.of("vehicle maintenance", "automotive", "parking", "car wash", "vehicle", "estacionamento", "manutencao de veiculo")),
+            Map.entry("Transporte", List.of("taxi and ride-hailing", "ride-hailing", "public transportation", "transportation", "tolls", "airline", "transporte", "pedagio", "taxi")),
+            Map.entry("Mercado", List.of("groceries", "supermarket", "supermercado", "mercearia", "hortifruti")),
+            Map.entry("Alimentação", List.of("food delivery", "eating out", "restaurants", "restaurant", "food and drink", "coffee", "bakery", "bars", "alimentacao", "restaurante", "delivery", "padaria")),
+            Map.entry("Compras", List.of("online shopping", "shopping", "clothing", "electronics", "home goods", "department stores", "compras", "vestuario", "eletronicos")),
+            Map.entry("Assinaturas", List.of("digital services", "subscriptions", "streaming", "software", "gaming", "assinatura", "servicos digitais")),
+            Map.entry("Pets", List.of("pet supplies and vet", "pets", "pet", "veterinary", "veterinario")),
+            Map.entry("Educação", List.of("bookstore", "books", "education", "school", "university", "educacao", "livraria", "curso")),
+            Map.entry("Saúde", List.of("healthcare", "pharmacy", "medical", "hospital", "dentist", "gym", "fitness", "saude", "farmacia")),
+            Map.entry("Moradia", List.of("housing", "rent", "utilities", "electricity", "water", "moradia", "aluguel", "energia", "agua")),
+            Map.entry("Lazer", List.of("entertainment", "leisure", "travel", "hotels", "cinema", "lazer", "viagem", "hotel")),
+            Map.entry("Impostos e taxas", List.of("taxes", "tax", "bank fees", "interest", "late payment", "fees", "impostos", "juros", "tarifas", "multa", "iof")),
+            Map.entry("Serviços", List.of("telecommunications", "telecom", "internet", "personal care", "services", "servicos", "telefonia")),
+            Map.entry("Salário", List.of("salary", "payroll", "wage", "income", "salario", "remuneracao"))
+    );
+
+    static String mapearCategoriaPluggy(String categoriaBruta) {
+        String norm = ExtratoParser.normalizar(categoriaBruta);
+        if (norm.isBlank() || "other".equals(norm) || "others".equals(norm) || "uncategorized".equals(norm)
+                || "outros".equals(norm) || norm.contains("transfer")) {
+            return null;
+        }
+        for (var entry : MAPA_CATEGORIAS_PLUGGY) {
+            for (String termo : entry.getValue()) {
+                if (norm.contains(termo)) return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    static String normalizarStatus(String statusBruto) {
+        if (statusBruto == null) return null;
+        String s = statusBruto.trim().toUpperCase(Locale.ROOT);
+        if ("PENDING".equals(s) || "POSTED".equals(s)) return s;
+        return null;
+    }
+
     /**
      * Converte uma transacao da Pluggy; retorna null para as que nao devem virar lancamento
      * (valor zero, pagamento de fatura de cartao, transferencia entre contas do proprio titular).
@@ -534,7 +590,8 @@ public class PluggyService {
         double amount = valorNode.asDouble(0.0);
         BigDecimal valor = moeda(Math.abs(amount));
         if (valor.signum() == 0) return null;
-        String categoriaPluggy = ExtratoParser.normalizar(tx.path("category").asText(""));
+        String categoriaBruta = tx.path("category").asText("");
+        String categoriaPluggy = ExtratoParser.normalizar(categoriaBruta);
         if (CategorizadorLancamentos.ehPagamentoFatura(descricao)
                 || categoriaPluggy.contains("credit card payment")
                 || categoriaPluggy.contains("same person transfer")) {
@@ -544,7 +601,8 @@ public class PluggyService {
         if (data == null) return null;
         String id = tx.path("id").asText("");
         return new TransacaoPluggy(id.isBlank() ? null : "pluggy:" + id, descricao, valor,
-                tipoTransacao(tx.path("type").asText(""), cartao, amount), data, conta);
+                tipoTransacao(tx.path("type").asText(""), cartao, amount), data, conta,
+                mapearCategoriaPluggy(categoriaBruta), normalizarStatus(tx.path("status").asText("")));
     }
 
     /**
@@ -595,11 +653,11 @@ public class PluggyService {
         return "";
     }
 
-    private Set<String> idsExistentes(List<String> ids) {
-        Set<String> encontrados = new HashSet<>();
+    private Map<String, Movimentacao> movimentacoesExistentes(List<String> ids) {
+        Map<String, Movimentacao> encontrados = new HashMap<>();
         for (int i = 0; i < ids.size(); i += 500) {
             for (Movimentacao m : movimentacaoRepository.findByIdExternoIn(ids.subList(i, Math.min(ids.size(), i + 500)))) {
-                encontrados.add(m.getIdExterno());
+                encontrados.put(m.getIdExterno(), m);
             }
         }
         return encontrados;
@@ -641,20 +699,39 @@ public class PluggyService {
 
     /**
      * Grava lancamentos de forma idempotente dentro de uma transacao, com cache por sincronizacao.
-     * 1) idExterno ja existente: ignora (preserva edicoes do usuario).
-     * 2) Heuristica (descricao/valor/tipo/dia) apenas entre linhas ainda sem idExterno; se achar, so grava o id.
+     * 1) idExterno ja existente: nao duplica e preserva edicoes do usuario; apenas atualiza status
+     *    ou reclassifica quando estava em "Outros".
+     * 2) Heuristica (descricao/valor/tipo/dia) apenas entre linhas ainda sem idExterno; se achar, grava o id.
      */
     private final class Importador {
-        private final Set<String> existentes;
+        private final Map<String, Movimentacao> existentes;
         private final Map<LocalDate, List<Movimentacao>> semIdPorDia = new HashMap<>();
 
-        Importador(Set<String> existentes) {
-            this.existentes = new HashSet<>(existentes);
+        Importador(Map<String, Movimentacao> existentes) {
+            this.existentes = new HashMap<>(existentes);
         }
 
-        boolean importar(String desc, BigDecimal valor, String tipo, LocalDate data, String conta, String idExterno, String categoria) {
+        boolean importar(String desc, BigDecimal valor, String tipo, LocalDate data, String conta,
+                         String idExterno, String categoria, String status) {
             if (valor.compareTo(BigDecimal.ZERO) <= 0) return false;
-            if (idExterno != null && existentes.contains(idExterno)) return false;
+            Movimentacao jaSalva = idExterno == null ? null : existentes.get(idExterno);
+            if (jaSalva != null) {
+                boolean alterado = false;
+                if (status != null && !status.equals(jaSalva.getStatus())) {
+                    jaSalva.setStatus(status);
+                    alterado = true;
+                }
+                String catAtual = jaSalva.getCategoria();
+                if ((catAtual == null || catAtual.isBlank() || "Outros".equals(catAtual))
+                        && categoria != null && !categoria.isBlank() && !"Outros".equals(categoria)) {
+                    jaSalva.setCategoria(limitar(categoria, 60));
+                    alterado = true;
+                }
+                if (alterado) {
+                    movimentacaoRepository.save(jaSalva);
+                }
+                return false;
+            }
 
             List<Movimentacao> semId = semIdPorDia.computeIfAbsent(data,
                     d -> new ArrayList<>(movimentacaoRepository.findByDataAndIdExternoIsNull(d)));
@@ -664,11 +741,15 @@ public class PluggyService {
                             && m.getTipo().equalsIgnoreCase(tipo))
                     .findFirst();
             if (legado.isPresent()) {
-                semId.remove(legado.get());
+                Movimentacao encontrada = legado.get();
+                semId.remove(encontrada);
                 if (idExterno != null) {
-                    legado.get().setIdExterno(idExterno);
-                    movimentacaoRepository.save(legado.get());
-                    existentes.add(idExterno);
+                    encontrada.setIdExterno(idExterno);
+                    if (encontrada.getStatus() == null && status != null) {
+                        encontrada.setStatus(status);
+                    }
+                    movimentacaoRepository.save(encontrada);
+                    existentes.put(idExterno, encontrada);
                 }
                 return false;
             }
@@ -682,9 +763,10 @@ public class PluggyService {
             m.setConta(limitar(conta, 60));
             m.setRecorrente(false);
             m.setIdExterno(idExterno);
+            m.setStatus(status);
             m.setCriadoEm(LocalDateTime.now(clock));
             movimentacaoRepository.save(m);
-            if (idExterno != null) existentes.add(idExterno);
+            if (idExterno != null) existentes.put(idExterno, m);
             return true;
         }
     }
@@ -694,28 +776,29 @@ public class PluggyService {
         LocalDateTime agora = LocalDateTime.now(clock);
         LocalDate hoje = LocalDate.now(clock);
         List<TransacaoPluggy> txMocks = List.of(
-                new TransacaoPluggy(prefixo + 1, "iFood Restaurante delivery", new BigDecimal("74.90"), "SAIDA", hoje, "Nubank"),
-                new TransacaoPluggy(prefixo + 2, "Uber *Trip Central", new BigDecimal("28.50"), "SAIDA", hoje, "Nubank"),
-                new TransacaoPluggy(prefixo + 3, "Posto Ipiranga Combustivel", new BigDecimal("180.00"), "SAIDA", hoje, "Itaú"),
-                new TransacaoPluggy(prefixo + 4, "Drogaria Raia Medicamentos", new BigDecimal("65.20"), "SAIDA", hoje, "Nubank"),
-                new TransacaoPluggy(prefixo + 5, "Netflix Assinatura Mensal", new BigDecimal("55.90"), "SAIDA", hoje, "Nubank")
+                new TransacaoPluggy(prefixo + 1, "iFood Restaurante delivery", new BigDecimal("74.90"), "SAIDA", hoje, "Nubank", null, "POSTED"),
+                new TransacaoPluggy(prefixo + 2, "Uber *Trip Central", new BigDecimal("28.50"), "SAIDA", hoje, "Nubank", null, "POSTED"),
+                new TransacaoPluggy(prefixo + 3, "Posto Ipiranga Combustivel", new BigDecimal("180.00"), "SAIDA", hoje, "Itaú", null, "POSTED"),
+                new TransacaoPluggy(prefixo + 4, "Drogaria Raia Medicamentos", new BigDecimal("65.20"), "SAIDA", hoje, "Nubank", null, "POSTED"),
+                new TransacaoPluggy(prefixo + 5, "Netflix Assinatura Mensal", new BigDecimal("55.90"), "SAIDA", hoje, "Nubank", null, "POSTED")
         );
-        Set<String> jaImportados = idsExistentes(txMocks.stream().map(TransacaoPluggy::idExterno).toList());
+        Map<String, Movimentacao> jaImportados = movimentacoesExistentes(txMocks.stream().map(TransacaoPluggy::idExterno).toList());
         List<String> categorias = categorizador.categorizar(
                 txMocks.stream().map(TransacaoPluggy::descricao).toList(),
                 txMocks.stream().map(TransacaoPluggy::tipo).toList(),
-                i -> !jaImportados.contains(txMocks.get(i).idExterno()));
+                i -> !jaImportados.containsKey(txMocks.get(i).idExterno()));
 
         return transacao.execute(status -> {
             // 1. Contas e cartao (ids deterministicos)
             Existentes<ContaConectada> existentesContas = indexarContas(itemId);
             Set<String> contasVistas = new HashSet<>();
             upsertContaMock(existentesContas, contasVistas, itemId, prefixo + "c1", "Nubank", "Conta Corrente Nubank",
-                    "CORRENTE", new BigDecimal("3450.80"), null, null, agora);
+                    "CORRENTE", new BigDecimal("3450.80"), null, null, null, null, null, "Nubank", agora);
             upsertContaMock(existentesContas, contasVistas, itemId, prefixo + "c2", "Nubank", "Cartão de Crédito Ultravioleta",
-                    "CARTAO_CREDITO", null, new BigDecimal("15000.00"), new BigDecimal("1820.45"), agora);
+                    "CARTAO_CREDITO", null, new BigDecimal("15000.00"), new BigDecimal("1820.45"),
+                    new BigDecimal("13179.55"), hoje.plusDays(6), hoje.plusDays(13), "Nubank", agora);
             upsertContaMock(existentesContas, contasVistas, itemId, prefixo + "c3", "Itaú", "Itaú Uniclass",
-                    "CORRENTE", new BigDecimal("1280.00"), null, null, agora);
+                    "CORRENTE", new BigDecimal("1280.00"), null, null, null, null, null, "Itaú", agora);
             removerContasAusentes(existentesContas, contasVistas);
 
             // 2. Investimentos
@@ -734,7 +817,7 @@ public class PluggyService {
             int criadas = 0;
             for (int n = 0; n < txMocks.size(); n++) {
                 TransacaoPluggy t = txMocks.get(n);
-                if (importador.importar(t.descricao(), t.valor(), t.tipo(), t.data(), t.conta(), t.idExterno(), categorias.get(n))) {
+                if (importador.importar(t.descricao(), t.valor(), t.tipo(), t.data(), t.conta(), t.idExterno(), categorias.get(n), t.status())) {
                     criadas++;
                 }
             }
@@ -751,7 +834,8 @@ public class PluggyService {
 
     private void upsertContaMock(Existentes<ContaConectada> existentes, Set<String> vistos, String itemId, String idExterno,
                                  String instituicao, String nome, String tipo, BigDecimal saldo,
-                                 BigDecimal limite, BigDecimal fatura, LocalDateTime agora) {
+                                 BigDecimal limite, BigDecimal fatura, BigDecimal limiteDisponivel,
+                                 LocalDate fechamento, LocalDate vencimento, String rotuloConta, LocalDateTime agora) {
         ContaConectada c = existentes.porId.getOrDefault(idExterno, new ContaConectada());
         c.setItemId(itemId);
         c.setIdExterno(idExterno);
@@ -761,6 +845,10 @@ public class PluggyService {
         c.setSaldo(saldo);
         c.setLimiteCredito(limite);
         c.setFaturaAtual(fatura);
+        c.setLimiteDisponivel(limiteDisponivel);
+        c.setFechamentoFatura(fechamento);
+        c.setVencimentoFatura(vencimento);
+        c.setRotuloConta(rotuloConta);
         c.setAtualizadoEm(agora);
         contaRepository.save(c);
         vistos.add(idExterno);
@@ -794,11 +882,11 @@ public class PluggyService {
 
     /** Lancamentos que o antigo modo simulado gravava sem id externo (descricao, valor, conta). */
     private static final List<TransacaoPluggy> LANCAMENTOS_SIMULADOS_LEGADOS = List.of(
-            new TransacaoPluggy(null, "iFood Restaurante delivery", new BigDecimal("74.90"), "SAIDA", null, "Nubank"),
-            new TransacaoPluggy(null, "Uber *Trip Central", new BigDecimal("28.50"), "SAIDA", null, "Nubank"),
-            new TransacaoPluggy(null, "Posto Ipiranga Combustivel", new BigDecimal("180.00"), "SAIDA", null, "Itaú"),
-            new TransacaoPluggy(null, "Drogaria Raia Medicamentos", new BigDecimal("65.20"), "SAIDA", null, "Nubank"),
-            new TransacaoPluggy(null, "Netflix Assinatura Mensal", new BigDecimal("55.90"), "SAIDA", null, "Nubank"));
+            new TransacaoPluggy(null, "iFood Restaurante delivery", new BigDecimal("74.90"), "SAIDA", null, "Nubank", null, null),
+            new TransacaoPluggy(null, "Uber *Trip Central", new BigDecimal("28.50"), "SAIDA", null, "Nubank", null, null),
+            new TransacaoPluggy(null, "Posto Ipiranga Combustivel", new BigDecimal("180.00"), "SAIDA", null, "Itaú", null, null),
+            new TransacaoPluggy(null, "Drogaria Raia Medicamentos", new BigDecimal("65.20"), "SAIDA", null, "Nubank", null, null),
+            new TransacaoPluggy(null, "Netflix Assinatura Mensal", new BigDecimal("55.90"), "SAIDA", null, "Nubank", null, null));
 
     /** Rotulo de conta que a antiga sincronizacao (so alcancava o banco de teste da Pluggy) gravava. */
     private static final String CONTA_LEGADA_TESTE = "Banco Conectado";

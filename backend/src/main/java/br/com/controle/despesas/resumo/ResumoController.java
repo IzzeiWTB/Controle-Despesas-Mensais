@@ -27,13 +27,18 @@ public class ResumoController {
     }
 
     @GetMapping
-    public Map<String, Object> resumo(@RequestParam(required = false) String periodo) {
+    public Map<String, Object> resumo(@RequestParam(required = false) String periodo,
+                                      @RequestParam(required = false, defaultValue = "MES") String janela) {
         YearMonth mes;
         try {
             mes = periodo == null || periodo.isBlank() ? YearMonth.now(clock) : YearMonth.parse(periodo);
         } catch (DateTimeParseException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Período inválido; use AAAA-MM.");
         }
-        return service.resumo(mes);
+        String janelaNorm = janela == null || janela.isBlank() ? "MES" : janela.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!java.util.List.of("MES", "90D", "TUDO").contains(janelaNorm)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Janela inválida; use MES, 90D ou TUDO.");
+        }
+        return service.resumo(mes, janelaNorm);
     }
 }

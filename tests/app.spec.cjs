@@ -424,9 +424,15 @@ test('mobile 360px and 375px layout, bottom navigation, long bank names, and zer
     await expect(page.locator('#mobile-nav')).toBeVisible();
     await expect(page.locator('#overview')).toBeVisible();
 
-    const checkSelectors = '.transaction, .amount, [data-edit], #add, #type-filter, .of-card, .of-tag, .overview-grid article, .insight-pill, #mobile-nav, #mobile-nav button, .goal, .account-item, .budget';
+    const checkSelectors = '.transaction, .amount, [data-edit], #add, #type-filter, #account-filter, .ledger-bar, .cf-card, .bills-card, .bill-card, .bill-filter-btn, #theme-toggle, .day-group-head, .of-card, .of-tag, .overview-grid article, .insight-pill, #mobile-nav, #mobile-nav button, .goal, .account-item, .budget';
 
-    // Tab: Inicio (top 6 items + Ver todos)
+    // Tab: Inicio (Fatura atual + top 6 items + Ver todos)
+    await expect(page.locator('#bills-section')).toBeVisible();
+    await expect(page.locator('#bills-section')).toContainText('Fatura atual');
+    await expect(page.locator('#bills-list')).toContainText('Cartão de Crédito Ultravioleta');
+    await expect(page.locator('#bills-list')).toContainText('1.820,45');
+    await expect(page.locator('#bills-list')).toContainText('Fecha');
+    await expect(page.locator('#bills-list')).toContainText('Vence');
     await expect(page.locator('.transaction')).toHaveCount(6);
     await expect(page.locator('#show-all-tx')).toBeVisible();
     await assertNoClipping(checkSelectors);
@@ -461,9 +467,21 @@ test('mobile 360px and 375px layout, bottom navigation, long bank names, and zer
     await assertNoClipping(checkSelectors);
     await page.screenshot({ path: 'test-results/mobile-contas.png', fullPage: true });
 
-    // Hardware back returns to inicio tab, also verify 375px width
+    // Hardware back returns to inicio tab; verify dark-mode bills + Ver lancamentos + 375px width
     expect(await page.evaluate(() => window.clarezaBack())).toBe(true);
     await expect(page.locator('#dashboard')).toHaveAttribute('data-tab', 'inicio');
+    await page.locator('#theme-toggle').click();
+    await assertNoClipping(checkSelectors);
+    await page.screenshot({ path: 'test-results/mobile-bills-dark.png', fullPage: true });
+    await page.locator('#theme-toggle').click();
+
+    await page.locator('#bills-list .bill-filter-btn').first().click();
+    await expect(page.locator('#dashboard')).toHaveAttribute('data-tab', 'extrato');
+    await expect(page.locator('#account-filter')).toHaveValue('Nubank');
+    await expect(page.locator('#list')).toContainText('Uber *Trip Central');
+    await page.locator('#account-filter').selectOption('TODAS');
+    await page.locator('#mobile-nav [data-tab="inicio"]').click();
+
     await page.setViewportSize({ width: 375, height: 812 });
     await assertNoClipping(checkSelectors);
     expect(errors).toEqual([]);
@@ -474,5 +492,121 @@ test('mobile 360px and 375px layout, bottom navigation, long bank names, and zer
     }
     if (goalId) await request.delete(`/api/metas/${goalId}`, { headers }).catch(() => {});
     await request.put('/api/limites', { headers, data: { Alimentação: 0, Transporte: 0 } }).catch(() => {});
+  }
+});
+
+test('cash flow category bars, pending expenses, ledger filters, month nav and dark theme', async ({ page, request }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const headers = { 'X-API-Key': 'browser-test-only' };
+  const pad2 = n => String(n).padStart(2, '0');
+  const iso = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+  const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+  const prevYm = `${prevMonthDate.getFullYear()}-${pad2(prevMonthDate.getMonth() + 1)}`;
+  const oldDate = new Date(now.getFullYear(), now.getMonth() - 5, 10);
+
+  const createdIds = [];
+  const seed = [
+    { descricao: 'Posto 66 Gasolina', valor: 180.00, categoria: 'Combustível', tipo: 'SAIDA', conta: 'Nubank · cartão 2999', data: iso(now), status: 'POSTED' },
+    { descricao: 'Salário Mensal', valor: 4200.00, categoria: 'Salário', tipo: 'ENTRADA', conta: 'Itau', data: iso(now), status: 'POSTED' },
+    { descricao: 'Compra Pendente App', valor: 250.00, categoria: 'Compras', tipo: 'SAIDA', conta: 'Nubank · cartão 2999', data: iso(now), status: 'PENDING' },
+    { descricao: 'Supermercado 90D', valor: 320.00, categoria: 'Mercado', tipo: 'SAIDA', conta: 'Itau', data: iso(prevMonthDate), status: 'POSTED' },
+    { descricao: 'Revisão Carro Antiga', valor: 900.00, categoria: 'Veículo', tipo: 'SAIDA', conta: 'Itau', data: iso(oldDate), status: 'POSTED' }
+  ];
+
+  try {
+    for (const tx of seed) {
+      const res = await request.post('/api/movimentacoes', { headers, data: tx });
+      expect(res.ok()).toBeTruthy();
+      createdIds.push((await res.json()).id);
+    }
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await login(page);
+    await expect(page.locator('#dashboard-status')).toContainText('Dados atualizados');
+
+    // 1. Cash flow cards: Mês -> 90D -> Tudo and Despesas futuras
+    await expect(page.locator('#cashflow-section')).toBeVisible();
+    await expect(page.locator('#cf-expenses-total')).toContainText('180,00');
+    await expect(page.locator('#cf-expenses-bars')).toContainText('Combustível');
+    await expect(page.locator('#cf-future-total')).toContainText('250,00');
+    await expect(page.locator('#cf-future-bars')).toContainText('Compras');
+
+    await page.locator('#cf-window-tabs [data-cf-window="90D"]').click();
+    await expect(page.locator('#cf-expenses-total')).toContainText('500,00');
+    await expect(page.locator('#cf-expenses-bars')).toContainText('Mercado');
+
+    await page.locator('#cf-window-tabs [data-cf-window="TUDO"]').click();
+    await expect(page.locator('#cf-expenses-bars')).toContainText('Veículo');
+    await expect(page.locator('#cf-expenses-bars')).toContainText('900,00');
+
+    await page.locator('#cf-window-tabs [data-cf-window="MES"]').click();
+    await expect(page.locator('#cf-expenses-total')).toContainText('180,00');
+
+    // 2. New Extrato: day groups, pending pill, account filter, type pills, month arrows
+    await expect(page.locator('.day-group-head')).toHaveCount(1);
+    await expect(page.locator('#list .pending-pill')).toHaveCount(1);
+    await expect(page.locator('#ledger-in')).toContainText('4.200,00');
+    await expect(page.locator('#ledger-out')).toContainText('430,00');
+
+    await page.locator('#account-filter').selectOption('Itau');
+    await expect(page.locator('.transaction')).toHaveCount(1);
+    await expect(page.locator('#list')).toContainText('Salário Mensal');
+    await page.locator('#account-filter').selectOption('TODAS');
+    await expect(page.locator('.transaction')).toHaveCount(3);
+
+    await page.locator('#type-filter [data-type="ENTRADA"]').click();
+    await expect(page.locator('.transaction')).toHaveCount(1);
+    await page.locator('#type-filter [data-type="SAIDA"]').click();
+    await expect(page.locator('.transaction')).toHaveCount(2);
+    await page.locator('#type-filter [data-type="TODOS"]').click();
+    await expect(page.locator('.transaction')).toHaveCount(3);
+
+    await page.locator('#prev-month').click();
+    await expect(page.locator('#period')).toHaveValue(prevYm);
+    await expect(page.locator('#list')).toContainText('Supermercado 90D');
+    await page.locator('#next-month').click();
+    await expect(page.locator('#period')).toHaveValue(ym);
+    await expect(page.locator('#list')).toContainText('Posto 66 Gasolina');
+
+    // 3. Dark theme toggle + persistence + desktop/mobile screenshots without clipping
+    await page.locator('#theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+    await page.reload();
+    await expect(page.locator('#dashboard')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('#cashflow-section')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+    await page.screenshot({ path: 'test-results/desktop-dark.png', fullPage: true });
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+    const darkClipped = await page.evaluate(() => {
+      const vw = window.innerWidth;
+      const issues = [];
+      for (const el of document.querySelectorAll('#theme-toggle, .cf-card, .ledger-bar, #account-filter, #type-filter button, .day-group-head, .transaction, #mobile-nav, #mobile-nav button')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        if (rect.left < -1 || rect.right > vw + 1) issues.push(`${el.tagName}.${el.className || el.id} right=${Math.round(rect.right)} vw=${vw}`);
+      }
+      return issues;
+    });
+    expect(darkClipped).toEqual([]);
+    await page.screenshot({ path: 'test-results/mobile-dark.png', fullPage: true });
+
+    // Restore light theme before ending
+    await page.locator('#theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await page.evaluate(() => localStorage.removeItem('clareza-cf-window'));
+    expect(errors).toEqual([]);
+  } finally {
+    for (const id of createdIds) {
+      await request.delete(`/api/movimentacoes/${id}`, { headers }).catch(() => {});
+    }
   }
 });

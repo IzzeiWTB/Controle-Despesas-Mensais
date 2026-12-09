@@ -22,8 +22,10 @@ import java.util.*;
 @Service
 public class GeminiService {
     private static final Logger log = LoggerFactory.getLogger(GeminiService.class);
-    private static final List<String> CATEGORIAS_VALIDAS = List.of(
-            "Alimentação", "Transporte", "Moradia", "Saúde", "Lazer", "Assinaturas", "Salário", "Outros"
+    public static final List<String> CATEGORIAS_VALIDAS = List.of(
+            "Alimentação", "Mercado", "Transporte", "Combustível", "Veículo",
+            "Compras", "Serviços", "Assinaturas", "Moradia", "Saúde",
+            "Lazer", "Educação", "Pets", "Impostos e taxas", "Salário", "Outros"
     );
 
     @Value("${gemini.api.key:${GEMINI_API_KEY:}}")
@@ -67,7 +69,7 @@ public class GeminiService {
     private Map<String, Object> categorizarComGemini(String descricao) throws Exception {
         String prompt = "Você é o categorizador financeiro do app Clareza. Analise a seguinte descrição de transação bancária/fatura: \""
                 + descricao.replace("\"", "\\\"") + "\".\n"
-                + "Classifique-a EXCLUSIVAMENTE em uma destas categorias: Alimentação, Transporte, Moradia, Saúde, Lazer, Assinaturas, Salário, Outros.\n"
+                + "Classifique-a EXCLUSIVAMENTE em uma destas categorias: " + String.join(", ", CATEGORIAS_VALIDAS) + ".\n"
                 + "Responda APENAS com um objeto JSON no formato: {\"categoria\": \"...\", \"confianca\": \"ALTA|MEDIA|BAIXA\"}";
 
         Map<String, Object> payload = Map.of(
@@ -301,31 +303,36 @@ public class GeminiService {
         return resultado;
     }
 
+    private record RegraCategoria(String categoria, java.util.regex.Pattern padrao) {}
+
+    private static RegraCategoria regra(String categoria, String termos) {
+        return new RegraCategoria(categoria, java.util.regex.Pattern.compile(".*\\b(" + termos + ")\\b.*"));
+    }
+
+    private static final List<RegraCategoria> REGRAS_CATEGORIA = List.of(
+            regra("Compras", "mercadolivre|mercado livre|shopee|shein|magalu|magazine luiza|casas bahia|americanas|renner|riachuelo|cea|zara|centauro|decathlon|kalunga|kabum|terabyte|pichau|aliexpress|shopping|loja"),
+            regra("Pets", "petshop|pet shop|petz|cobasi|agropet|veterinar\\w*|racao"),
+            regra("Mercado", "supermercado|hipermercado|atacadao|assai|carrefour|pao de acucar|extra|guanabara|mundial|hortifruti|acougue|mercado"),
+            regra("Alimentação", "ifood|99food|restaurante|alelo|sodexo|padaria|lanchonete|burger|pizza|hamburguer|cafe|comida|mcdonalds|subway|bar|churrascaria|marmita|lanche"),
+            regra("Combustível", "combustivel|posto|ipiranga|shell|petrobras|gasolina|etanol|gnv"),
+            regra("Veículo", "oficina|mecanica|autopecas|pneu|borracharia|lava jato|estacionamento|park|detran|ipva|seguro auto|manutencao"),
+            regra("Transporte", "uber|99|99pop|taxi|pedagio|metro|onibus|passagem|bilhete|sem parar|conectcar|veloe"),
+            regra("Assinaturas", "netflix|spotify|amazon|prime|youtube|hbo|max|disney|globo|deezer|apple|icloud|google one|chatgpt|openai|cursor|github|adobe"),
+            regra("Moradia", "aluguel|condominio|luz|agua|enel|sabesp|cpfl|gas|comgas|iptu|reforma|energia|imobiliaria|quintoandar|loft"),
+            regra("Saúde", "farmacia|drogaria|raia|drogasil|pacheco|sao paulo|panvel|medico|consulta|exame|dentista|hospital|remedio|psicologo|laboratorio|unimed|bradesco saude|sulamerica|plano de saude|academia|smartfit"),
+            regra("Educação", "livraria|saraiva|livro|curso|udemy|alura|faculdade|escola|colegio|universidade"),
+            regra("Lazer", "cinema|show|teatro|viagem|hotel|airbnb|festa|ingresso|jogo|steam|playstation|xbox|nintendo|praia|parque|passeio"),
+            regra("Impostos e taxas", "iof|juros|encargos|refinanciamento|tarifa|anuidade|imposto|darf|multa|taxa"),
+            regra("Serviços", "claro|vivo|tim|oi|internet|celular|telefone|correios|cartorio|barbearia|salao|lavanderia"),
+            regra("Salário", "salario|adiantamento|holerite|folha|remuneracao|pro-labore|honorarios|empresa pagamento")
+    );
+
     public static String categorizarHeuristica(String raw) {
         if (raw == null) return "Outros";
         String s = Normalizer.normalize(raw.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "");
-
-        if (s.matches(".*\\b(mercado|supermercado|ifood|restaurante|alelo|sodexo|padaria|lanchonete|burger|pizza|hamburguer|cafe|acougue|hortifruti|comida|mcdonalds|subway|bar|churrascaria|marmita|lanche)\\b.*")) {
-            return "Alimentação";
-        }
-        if (s.matches(".*\\b(uber|99|99pop|taxi|combustivel|posto|ipiranga|shell|gasolina|etanol|pedagio|estacionamento|metro|onibus|passagem|bilhete|sem parar|conectcar|veloe)\\b.*")) {
-            return "Transporte";
-        }
-        if (s.matches(".*\\b(aluguel|condominio|luz|agua|enel|sabesp|cpfl|gas|comgas|iptu|reforma|energia|imobiliaria|quintoandar|loft)\\b.*")) {
-            return "Moradia";
-        }
-        if (s.matches(".*\\b(farmacia|drogaria|raia|drogasil|pacheco|sao paulo|panvel|medico|consulta|exame|dentista|hospital|remedio|psicologo|laboratorio|unimed|bradesco saude|sulamerica|plano de saude)\\b.*")) {
-            return "Saúde";
-        }
-        if (s.matches(".*\\b(cinema|show|teatro|viagem|hotel|airbnb|festa|ingresso|jogo|steam|playstation|xbox|nintendo|praia|parque|passeio)\\b.*")) {
-            return "Lazer";
-        }
-        if (s.matches(".*\\b(netflix|spotify|amazon|prime|youtube|hbo|max|disney|globo|deezer|apple|icloud|google one|chatgpt|openai|cursor|github)\\b.*")) {
-            return "Assinaturas";
-        }
-        if (s.matches(".*\\b(salario|adiantamento|holerite|folha|remuneracao|pro-labore|honorarios|empresa pagamento)\\b.*")) {
-            return "Salário";
+        for (RegraCategoria r : REGRAS_CATEGORIA) {
+            if (r.padrao().matcher(s).matches()) return r.categoria();
         }
         return "Outros";
     }

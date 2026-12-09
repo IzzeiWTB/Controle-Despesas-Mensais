@@ -54,9 +54,15 @@ public class ResumoService {
                            String categoria, String conta, String origem) {}
 
     public Map<String, Object> resumo(YearMonth periodo) {
+        return resumo(periodo, "MES");
+    }
+
+    public Map<String, Object> resumo(YearMonth periodo, String janela) {
+        String janelaNorm = janela == null || janela.isBlank() ? "MES" : janela.trim().toUpperCase(Locale.ROOT);
         LocalDate hoje = LocalDate.now(clock);
         YearMonth mesAtual = YearMonth.from(hoje);
-        Map<String, Object> patrimonio = patrimonio();
+        List<ContaConectada> todasContas = contas.findAll();
+        Map<String, Object> patrimonio = patrimonio(todasContas);
 
         List<Movimentacao> doPeriodo = movimentacoes.findByDataBetweenOrderByDataDesc(periodo.atDay(1), periodo.atEndOfMonth());
         List<Previsto> previstos = periodo.isBefore(mesAtual) ? List.of() : previstos(periodo, doPeriodo);
@@ -67,6 +73,7 @@ public class ResumoService {
         resposta.put("periodo", periodo.toString());
         resposta.put("mesAtual", periodo.equals(mesAtual));
         resposta.put("patrimonio", patrimonio);
+        resposta.put("faturas", faturas(todasContas));
         resposta.put("previstos", previstos);
         resposta.put("totalPrevistoSaidas", saidasPrevistas);
         resposta.put("totalPrevistoEntradas", entradasPrevistas);
@@ -77,19 +84,20 @@ public class ResumoService {
                 : null);
         resposta.put("ritmo", periodo.equals(mesAtual) && hoje.getDayOfMonth() >= DIA_MINIMO_PARA_RITMO
                 ? ritmo(doPeriodo, hoje) : null);
+        resposta.put("fluxoCaixa", fluxoCaixa(hoje, janelaNorm, doPeriodo, previstos));
         return resposta;
     }
 
-    private Map<String, Object> patrimonio() {
+    private Map<String, Object> patrimonio(List<ContaConectada> todasContas) {
         BigDecimal saldoContas = BigDecimal.ZERO, faturas = BigDecimal.ZERO, limiteDisponivel = BigDecimal.ZERO;
         int quantidadeContas = 0, quantidadeCartoes = 0;
         LocalDateTime atualizadoEm = null;
-        for (ContaConectada c : contas.findAll()) {
+        for (ContaConectada c : todasContas) {
             if ("CARTAO_CREDITO".equals(c.getTipo())) {
                 quantidadeCartoes++;
                 BigDecimal fatura = positivo(c.getFaturaAtual());
                 faturas = faturas.add(fatura);
-                if (c.getLimiteCredito() != null) limiteDisponivel = limiteDisponivel.add(positivo(c.getLimiteCredito().subtract(fatura)));
+                limiteDisponivel = limiteDisponivel.add(limiteDisponivelCartao(c, fatura));
             } else {
                 quantidadeContas++;
                 if (c.getSaldo() != null) saldoContas = saldoContas.add(c.getSaldo());
@@ -110,6 +118,60 @@ public class ResumoService {
         p.put("patrimonioLiquido", saldoContas.add(investido).subtract(faturas));
         p.put("atualizadoEm", atualizadoEm);
         return p;
+    }
+
+    private Map<String, Object> faturas(List<ContaConectada> todasContas) {
+        List<ContaConectada> cartoesOrdenados = todasContas.stream()
+                .filter(c -> "CARTAO_CREDITO".equals(c.getTipo()))
+                .sorted(Comparator.<ContaConectada, BigDecimal>comparing(c -> positivo(c.getFaturaAtual()), Comparator.reverseOrder())
+                        .thenComparing(c -> c.getInstituicao() == null ? "" : c.getInstituicao())
+                        .thenComparing(c -> c.getNome() == null ? "" : c.getNome()))
+                .toList();
+
+        BigDecimal totalFaturas = BigDecimal.ZERO, limiteTotal = BigDecimal.ZERO, limiteDisponivelTotal = BigDecimal.ZERO;
+        List<Map<String, Object>> listaCartoes = new ArrayList<>(cartoesOrdenados.size());
+        for (ContaConectada c : cartoesOrdenados) {
+            BigDecimal fatura = positivo(c.getFaturaAtual());
+            BigDecimal limite = c.getLimiteCredito();
+            BigDecimal disponivel = c.getLimiteDisponivel() != null
+                    ? positivo(c.getLimiteDisponivel())
+                    : (limite != null ? positivo(limite.subtract(fatura)) : null);
+            double percentualUso = limite != null && limite.signum() > 0
+                    ? fatura.multiply(BigDecimal.valueOf(100)).divide(limite, 1, RoundingMode.HALF_UP).doubleValue()
+                    : 0.0;
+
+            totalFaturas = totalFaturas.add(fatura);
+            if (limite != null) limiteTotal = limiteTotal.add(positivo(limite));
+            limiteDisponivelTotal = limiteDisponivelTotal.add(limiteDisponivelCartao(c, fatura));
+
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", c.getId());
+            item.put("instituicao", c.getInstituicao());
+            item.put("nome", c.getNome());
+            item.put("rotuloConta", c.getRotuloConta() != null && !c.getRotuloConta().isBlank() ? c.getRotuloConta() : c.getInstituicao());
+            item.put("faturaAtual", fatura);
+            item.put("limiteCredito", limite);
+            item.put("limiteDisponivel", disponivel);
+            item.put("percentualUso", percentualUso);
+            item.put("fechamentoFatura", c.getFechamentoFatura());
+            item.put("vencimentoFatura", c.getVencimentoFatura());
+            item.put("atualizadoEm", c.getAtualizadoEm());
+            listaCartoes.add(item);
+        }
+
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("total", totalFaturas);
+        f.put("limiteTotal", limiteTotal);
+        f.put("limiteDisponivel", limiteDisponivelTotal);
+        f.put("quantidadeCartoes", listaCartoes.size());
+        f.put("cartoes", listaCartoes);
+        return f;
+    }
+
+    private static BigDecimal limiteDisponivelCartao(ContaConectada c, BigDecimal fatura) {
+        if (c.getLimiteDisponivel() != null) return positivo(c.getLimiteDisponivel());
+        if (c.getLimiteCredito() != null) return positivo(c.getLimiteCredito().subtract(fatura));
+        return BigDecimal.ZERO;
     }
 
     private List<Previsto> previstos(YearMonth periodo, List<Movimentacao> doPeriodo) {
@@ -183,10 +245,93 @@ public class ResumoService {
         return descricao.substring(0, parcela.start()) + proxima + descricao.substring(parcela.end());
     }
 
+    private record ItemFluxo(String categoria, BigDecimal valor) {}
+
+    private Map<String, Object> fluxoCaixa(LocalDate hoje, String janela,
+                                           List<Movimentacao> doPeriodo, List<Previsto> previstos) {
+        List<Movimentacao> baseDespesas = switch (janela) {
+            case "90D" -> movimentacoes.findByTipoAndDataBetweenOrderByDataDesc("SAIDA", hoje.minusDays(89), hoje)
+                    .stream().filter(m -> !ehFuturaOuPendente(m, hoje)).toList();
+            case "TUDO" -> movimentacoes.findByTipoOrderByDataDesc("SAIDA")
+                    .stream().filter(m -> !ehFuturaOuPendente(m, hoje)).toList();
+            default -> doPeriodo.stream()
+                    .filter(m -> "SAIDA".equals(m.getTipo()) && !ehFuturaOuPendente(m, hoje)).toList();
+        };
+        List<ItemFluxo> itensDespesas = baseDespesas.stream()
+                .map(m -> new ItemFluxo(m.getCategoria(), m.getValor())).toList();
+
+        List<Movimentacao> pendentes = movimentacoes.buscarDespesasFuturasOuPendentes(hoje);
+        Set<String> chavesPendentes = pendentes.stream().map(ResumoService::chave).collect(Collectors.toSet());
+        List<ItemFluxo> itensFuturos = new ArrayList<>();
+        for (Movimentacao m : pendentes) {
+            itensFuturos.add(new ItemFluxo(m.getCategoria(), m.getValor()));
+        }
+        int qtdPrevistos = 0;
+        for (Previsto p : previstos) {
+            if ("SAIDA".equals(p.tipo()) && !chavesPendentes.contains(chave("SAIDA", p.descricao()))) {
+                itensFuturos.add(new ItemFluxo(p.categoria(), p.valor()));
+                qtdPrevistos++;
+            }
+        }
+        Map<String, Object> resumoFuturas = resumoCategorias(itensFuturos);
+        resumoFuturas.put("quantidadePendentes", pendentes.size());
+        resumoFuturas.put("quantidadePrevistos", qtdPrevistos);
+
+        return Map.of(
+                "janela", janela,
+                "despesas", resumoCategorias(itensDespesas),
+                "despesasFuturas", resumoFuturas
+        );
+    }
+
+    private static boolean ehFuturaOuPendente(Movimentacao m, LocalDate hoje) {
+        return "PENDING".equalsIgnoreCase(m.getStatus()) || m.getData().isAfter(hoje);
+    }
+
+    private static Map<String, Object> resumoCategorias(List<ItemFluxo> itens) {
+        Map<String, BigDecimal> totais = new LinkedHashMap<>();
+        Map<String, Integer> contagens = new LinkedHashMap<>();
+        BigDecimal totalGeral = BigDecimal.ZERO;
+        for (ItemFluxo item : itens) {
+            if (item.valor() == null || item.valor().signum() <= 0) continue;
+            String cat = item.categoria() == null || item.categoria().isBlank() ? "Outros" : item.categoria().trim();
+            totais.merge(cat, item.valor(), BigDecimal::add);
+            contagens.merge(cat, 1, Integer::sum);
+            totalGeral = totalGeral.add(item.valor());
+        }
+        final BigDecimal divisor = totalGeral;
+        List<Map<String, Object>> categorias = totais.entrySet().stream()
+                .sorted(Comparator.<Map.Entry<String, BigDecimal>>comparingInt(e -> 0)
+                        .thenComparing(Map.Entry::getValue, Comparator.reverseOrder())
+                        .thenComparing(Map.Entry::getKey))
+                .map(e -> {
+                    double pct = divisor.signum() > 0
+                            ? e.getValue().multiply(BigDecimal.valueOf(100))
+                                    .divide(divisor, 1, RoundingMode.HALF_UP).doubleValue()
+                            : 0.0;
+                    Map<String, Object> linha = new LinkedHashMap<>();
+                    linha.put("categoria", e.getKey());
+                    linha.put("total", e.getValue());
+                    linha.put("quantidade", contagens.getOrDefault(e.getKey(), 0));
+                    linha.put("percentual", pct);
+                    return linha;
+                }).toList();
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("total", totalGeral);
+        resp.put("quantidade", contagens.values().stream().mapToInt(Integer::intValue).sum());
+        resp.put("categorias", categorias);
+        return resp;
+    }
+
     /** Tipo + descricao sem acentos, numeros e pontuacao: "NETFLIX.COM 10/12" e "Netflix com" coincidem. */
+    static String chave(String tipo, String descricao) {
+        String texto = ExtratoParser.normalizar(descricao).replaceAll("[0-9()_]", " ").replaceAll("\\s+", " ").trim();
+        return tipo + "|" + texto;
+    }
+
     static String chave(Movimentacao m) {
-        String texto = ExtratoParser.normalizar(m.getDescricao()).replaceAll("[0-9()_]", " ").replaceAll("\\s+", " ").trim();
-        return m.getTipo() + "|" + texto;
+        return chave(m.getTipo(), m.getDescricao());
     }
 
     private static BigDecimal soma(List<Previsto> previstos, String tipo) {

@@ -53,6 +53,9 @@ public class MovimentacaoController {
         movimentacao.setTipo(dados.getTipo());
         movimentacao.setConta(dados.getConta());
         movimentacao.setRecorrente(dados.isRecorrente());
+        if (dados.getStatus() != null) {
+            movimentacao.setStatus(dados.getStatus());
+        }
         return repository.save(movimentacao);
     }
 

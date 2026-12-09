@@ -21,4 +21,9 @@ public interface MovimentacaoRepository extends JpaRepository<Movimentacao, UUID
     List<Movimentacao> findByIdExternoIn(java.util.Collection<String> idsExternos);
     List<Movimentacao> findByIdExternoIsNullAndDescricaoIn(java.util.Collection<String> descricoes);
     List<Movimentacao> findByIdExternoIsNullAndConta(String conta);
+    List<Movimentacao> findByTipoOrderByDataDesc(String tipo);
+    List<Movimentacao> findByTipoAndDataBetweenOrderByDataDesc(String tipo, LocalDate inicio, LocalDate fim);
+
+    @org.springframework.data.jpa.repository.Query("select m from Movimentacao m where m.tipo = 'SAIDA' and (m.data > :hoje or m.status = 'PENDING') order by m.data asc")
+    List<Movimentacao> buscarDespesasFuturasOuPendentes(@org.springframework.data.repository.query.Param("hoje") LocalDate hoje);
 }

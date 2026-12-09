@@ -167,6 +167,73 @@ class ResumoTest {
         contas.save(c);
     }
 
+    @Test void fluxoCaixaAgrupaDespesasPorJanelaEFuturasSemDuplicarPrevistos() throws Exception {
+        lancCategoria("Antiga maio", "500.00", "SAIDA", "2026-05-01", "Moradia", null);
+        lancCategoria("Compra futura", "120.00", "SAIDA", "2026-10-25", "Compras", null);
+        lancCategoria("Pendente ontem", "45.00", "SAIDA", "2026-10-18", "Alimentação", "PENDING");
+        lancCategoria("Aluguel", "1500.00", "SAIDA", "2026-10-22", "Moradia", "PENDING");
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10").param("janela", "MES").header("X-API-Key", KEY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fluxoCaixa.janela").value("MES"))
+                .andExpect(jsonPath("$.fluxoCaixa.despesas.total").value(200.0))
+                .andExpect(jsonPath("$.fluxoCaixa.despesas.quantidade").value(1))
+                .andExpect(jsonPath("$.fluxoCaixa.despesas.categorias[0].categoria").value("Outros"))
+                .andExpect(jsonPath("$.fluxoCaixa.despesas.categorias[0].percentual").value(100.0))
+                // Futuras: 120 (Compras) + 45 (Alimentação) + 1500 (Aluguel PENDING) + previstos restantes (55.90 + 100.00 = 155.90, pois Aluguel foi deduplicado)
+                .andExpect(jsonPath("$.fluxoCaixa.despesasFuturas.quantidadePendentes").value(3))
+                .andExpect(jsonPath("$.fluxoCaixa.despesasFuturas.quantidadePrevistos").value(2))
+                .andExpect(jsonPath("$.fluxoCaixa.despesasFuturas.total").value(1820.9))
+                .andExpect(jsonPath("$.fluxoCaixa.despesasFuturas.categorias[0].categoria").value("Moradia"));
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10").param("janela", "90D").header("X-API-Key", KEY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fluxoCaixa.janela").value("90D"))
+                .andExpect(jsonPath("$.fluxoCaixa.despesas.total").value(2511.8));
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10").param("janela", "TUDO").header("X-API-Key", KEY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fluxoCaixa.janela").value("TUDO"))
+                .andExpect(jsonPath("$.fluxoCaixa.despesas.total").value(3011.8));
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10").param("janela", "INVALIDA").header("X-API-Key", KEY))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test void faturasListaCartoesOrdenadosComDetalhesELimiteFallback() throws Exception {
+        ContaConectada uv = new ContaConectada();
+        uv.setItemId("item-2"); uv.setInstituicao("Nubank"); uv.setNome("Ultravioleta"); uv.setTipo("CARTAO_CREDITO");
+        uv.setFaturaAtual(new BigDecimal("1820.45")); uv.setLimiteCredito(new BigDecimal("15000.00"));
+        uv.setLimiteDisponivel(new BigDecimal("13100.00"));
+        uv.setFechamentoFatura(LocalDate.of(2026, 10, 26));
+        uv.setVencimentoFatura(LocalDate.of(2026, 11, 2));
+        uv.setRotuloConta("Nubank · cartão 2999");
+        contas.save(uv);
+
+        mvc.perform(get("/api/resumo").param("periodo", "2026-10").header("X-API-Key", KEY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.faturas.quantidadeCartoes").value(2))
+                .andExpect(jsonPath("$.faturas.total").value(2120.45))
+                .andExpect(jsonPath("$.faturas.limiteTotal").value(16000.0))
+                .andExpect(jsonPath("$.faturas.limiteDisponivel").value(13800.0))
+                .andExpect(jsonPath("$.faturas.cartoes[0].nome").value("Ultravioleta"))
+                .andExpect(jsonPath("$.faturas.cartoes[0].rotuloConta").value("Nubank · cartão 2999"))
+                .andExpect(jsonPath("$.faturas.cartoes[0].percentualUso").value(12.1))
+                .andExpect(jsonPath("$.faturas.cartoes[0].fechamentoFatura").value("2026-10-26"))
+                .andExpect(jsonPath("$.faturas.cartoes[0].vencimentoFatura").value("2026-11-02"))
+                .andExpect(jsonPath("$.faturas.cartoes[1].faturaAtual").value(300.0))
+                .andExpect(jsonPath("$.faturas.cartoes[1].limiteDisponivel").value(700.0))
+                .andExpect(jsonPath("$.faturas.cartoes[1].percentualUso").value(30.0));
+    }
+
+    private void lancCategoria(String descricao, String valor, String tipo, String data, String categoria, String status) {
+        Movimentacao m = new Movimentacao();
+        m.setDescricao(descricao); m.setValor(new BigDecimal(valor)); m.setTipo(tipo);
+        m.setData(LocalDate.parse(data)); m.setCategoria(categoria); m.setConta("Banco");
+        m.setStatus(status);
+        movimentacoes.save(m);
+    }
+
     private void lanc(String descricao, String valor, String tipo, String data, boolean recorrente) {
         Movimentacao m = new Movimentacao();
         m.setDescricao(descricao); m.setValor(new BigDecimal(valor)); m.setTipo(tipo);

@@ -471,4 +471,74 @@ class PluggySincronizacaoTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.erro").value(org.hamcrest.Matchers.containsString("HTTP 410 em /accounts (ENDPOINT_DEPRECATED)")));
     }
+
+    private static String txComStatus(String id, String descricao, double valor, String tipo, String data,
+                                      String categoria, String status) {
+        return "{\"id\":\"" + id + "\",\"description\":\"" + descricao + "\",\"amount\":" + valor
+                + ",\"type\":\"" + tipo + "\",\"date\":\"" + data + "\""
+                + (categoria == null ? "" : ",\"category\":\"" + categoria + "\"")
+                + (status == null ? "" : ",\"status\":\"" + status + "\"") + "}";
+    }
+
+    @Test void mapeiaCategoriasDaPluggyEPersisteStatusPendenteParaPosted() {
+        definir("transactions:acc-2",
+                txComStatus("m1", "Compra A", 50.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Gas stations", "PENDING"),
+                txComStatus("m2", "Compra B", 80.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Vehicle maintenance", "PENDING"),
+                txComStatus("m3", "Compra C", 90.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Shopping", "PENDING"),
+                txComStatus("m4", "Compra D", 40.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Digital services", "POSTED"),
+                txComStatus("m5", "Compra E", 110.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Groceries", "POSTED"),
+                txComStatus("m6", "Compra F", 60.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Pet supplies and vet", "PENDING"),
+                txComStatus("m7", "Compra G", 70.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Bookstore", "POSTED"));
+
+        sincronizar("item-real");
+        assertEquals("Combustível", porDescricao("Compra A").getCategoria());
+        assertEquals("PENDING", porDescricao("Compra A").getStatus());
+        assertEquals("Veículo", porDescricao("Compra B").getCategoria());
+        assertEquals("Compras", porDescricao("Compra C").getCategoria());
+        assertEquals("Assinaturas", porDescricao("Compra D").getCategoria());
+        assertEquals("Mercado", porDescricao("Compra E").getCategoria());
+        assertEquals("Pets", porDescricao("Compra F").getCategoria());
+        assertEquals("Educação", porDescricao("Compra G").getCategoria());
+
+        definir("transactions:acc-2",
+                txComStatus("m1", "Compra A", 50.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Gas stations", "POSTED"));
+        Map<String, Object> segunda = sincronizar("item-real");
+        assertEquals(0, segunda.get("transacoesImportadas"));
+        assertEquals("POSTED", porDescricao("Compra A").getStatus());
+    }
+
+    @Test void reclassificaLancamentoEmOutrosEPreservaCategoriaEditadaManualmente() {
+        definir("transactions:acc-2",
+                txComStatus("r1", "Estabelecimento Generico X", 45.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Other", "POSTED"),
+                txComStatus("r2", "Estabelecimento Generico Y", 65.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Other", "POSTED"));
+        sincronizar("item-real");
+        assertEquals("Outros", porDescricao("Estabelecimento Generico X").getCategoria());
+        assertEquals("Outros", porDescricao("Estabelecimento Generico Y").getCategoria());
+
+        Movimentacao editada = porDescricao("Estabelecimento Generico X");
+        editada.setCategoria("Lazer");
+        movimentacoes.saveAndFlush(editada);
+
+        definir("transactions:acc-2",
+                txComStatus("r1", "Estabelecimento Generico X", 45.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Shopping", "POSTED"),
+                txComStatus("r2", "Estabelecimento Generico Y", 65.0, "DEBIT", "2026-10-10T00:00:00.000Z", "Shopping", "POSTED"));
+        Map<String, Object> segunda = sincronizar("item-real");
+        assertEquals(0, segunda.get("transacoesImportadas"));
+        assertEquals("Lazer", porDescricao("Estabelecimento Generico X").getCategoria());
+        assertEquals("Compras", porDescricao("Estabelecimento Generico Y").getCategoria());
+    }
+
+    @Test void persisteDetalhesDaFaturaDoCartaoERotuloDaConta() {
+        RESPOSTAS.put("item", "{\"id\":\"item-real\",\"status\":\"UPDATED\",\"connector\":{\"name\":\"Nubank\"}}");
+        RESPOSTAS.put("accounts", "{\"results\":[{\"id\":\"acc-2\",\"name\":\"Gold\",\"number\":\"4177\",\"type\":\"CREDIT\",\"balance\":1820.45,"
+                + "\"creditData\":{\"creditLimit\":15000.00,\"availableCreditLimit\":13100.25,"
+                + "\"balanceCloseDate\":\"2026-10-25T00:00:00.000Z\",\"balanceDueDate\":\"2026-11-02T00:00:00.000Z\"}}]}");
+
+        sincronizar("item-real");
+        ContaConectada cartao = contas.findByItemIdAndIdExterno("item-real", "acc-2").orElseThrow();
+        assertEquals(new BigDecimal("13100.25"), cartao.getLimiteDisponivel());
+        assertEquals(LocalDate.parse("2026-10-25"), cartao.getFechamentoFatura());
+        assertEquals(LocalDate.parse("2026-11-02"), cartao.getVencimentoFatura());
+        assertEquals("Nubank · cartão 4177", cartao.getRotuloConta());
+    }
 }

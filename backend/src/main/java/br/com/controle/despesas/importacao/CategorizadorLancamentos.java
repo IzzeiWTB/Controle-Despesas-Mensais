@@ -43,6 +43,14 @@ public class CategorizadorLancamentos {
      * @param podeUsarIa indices cujas descricoes podem ir ao Gemini (ex.: so lancamentos ainda nao importados).
      */
     public List<String> categorizar(List<String> descricoes, List<String> tipos, IntPredicate podeUsarIa) {
+        return categorizar(descricoes, tipos, null, podeUsarIa);
+    }
+
+    /**
+     * @param categoriasSugeridas categorias mapeadas pelo provedor externo (ex.: Pluggy), opcionais por indice.
+     * @param podeUsarIa indices cujas descricoes podem ir ao Gemini (ex.: so lancamentos ainda nao importados).
+     */
+    public List<String> categorizar(List<String> descricoes, List<String> tipos, List<String> categoriasSugeridas, IntPredicate podeUsarIa) {
         LocalDate hoje = LocalDate.now(clock);
         Map<String, String> historico = new HashMap<>();
         for (Movimentacao m : repository.findByDataBetweenOrderByDataDesc(hoje.minusDays(400), hoje.plusDays(31))) {
@@ -54,6 +62,13 @@ public class CategorizadorLancamentos {
         List<String> pendentes = new ArrayList<>();
         for (int i = 0; i < descricoes.size(); i++) {
             String cat = historico.get(ExtratoParser.normalizar(descricoes.get(i)));
+            if (cat == null && categoriasSugeridas != null && i < categoriasSugeridas.size()) {
+                String sugeridaExterna = categoriasSugeridas.get(i);
+                if (sugeridaExterna != null && !sugeridaExterna.isBlank() && !"Outros".equals(sugeridaExterna)
+                        && !("Salário".equals(sugeridaExterna) && "SAIDA".equals(tipos.get(i)))) {
+                    cat = sugeridaExterna;
+                }
+            }
             if (cat == null) cat = GeminiService.categorizarHeuristica(descricoes.get(i));
             if ("Salário".equals(cat) && "SAIDA".equals(tipos.get(i))) cat = "Outros";
             categorias.add(cat);

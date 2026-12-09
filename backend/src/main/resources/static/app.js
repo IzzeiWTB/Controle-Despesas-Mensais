@@ -2,8 +2,22 @@
 
 const $ = selector => document.querySelector(selector);
 const nativeAndroid = window.Capacitor?.isNativePlatform?.() === true;
-const CATEGORIES = ['Alimentação', 'Transporte', 'Moradia', 'Saúde', 'Lazer', 'Assinaturas', 'Salário', 'Outros'];
-const ICONS = { Alimentação: '⌁', Transporte: '↗', Moradia: '⌂', Saúde: '✚', Lazer: '◌', Assinaturas: '◇', Salário: '↓', Outros: '·' };
+const CATEGORIES = [
+  'Alimentação', 'Mercado', 'Transporte', 'Combustível', 'Veículo',
+  'Compras', 'Serviços', 'Assinaturas', 'Moradia', 'Saúde',
+  'Lazer', 'Educação', 'Pets', 'Impostos e taxas', 'Salário', 'Outros'
+];
+const ICONS = {
+  Alimentação: '⌁', Mercado: '▤', Transporte: '↗', Combustível: '▲', Veículo: '⚙',
+  Compras: '◇', Serviços: '❖', Assinaturas: '▶', Moradia: '⌂', Saúde: '✚',
+  Lazer: '◌', Educação: '☰', Pets: '●', 'Impostos e taxas': '%', Salário: '↓', Outros: '·'
+};
+const CATEGORY_COLORS = {
+  'Combustível': '#e04f5f', 'Veículo': '#8b7cf6', Compras: '#7c8cf8', Assinaturas: '#f472b6',
+  Mercado: '#22b8cf', 'Serviços': '#eab308', 'Alimentação': '#2bb673', 'Educação': '#3b82f6',
+  Moradia: '#f59e0b', 'Saúde': '#ef4444', Transporte: '#06b6d4', Lazer: '#a855f7',
+  Pets: '#ec4899', 'Impostos e taxas': '#fb923c', 'Salário': '#16a34a', Outros: '#64748b'
+};
 const INVESTMENT_TYPES = { RENDA_FIXA: 'Renda fixa', ACOES: 'Ações', FUNDOS: 'Fundos', CRIPTO: 'Cripto', OUTROS: 'Outros' };
 const formatter = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const pad = number => String(number).padStart(2, '0');
@@ -16,10 +30,29 @@ const DEFAULT_API = configured ? new URL(configured, location.href).href : 'http
 let apiUrl = readStorage(sessionStorage, 'clareza-api-url', DEFAULT_API);
 let apiKey = readStorage(sessionStorage, 'clareza-api-key');
 let privacyMode = readStorage(localStorage, 'clareza-privacy-mode') === 'true';
+let theme = readStorage(localStorage, 'clareza-theme', 'light') === 'dark' ? 'dark' : 'light';
+const savedWindow = readStorage(localStorage, 'clareza-cf-window', 'MES');
+let cfWindow = ['MES', '90D', 'TUDO'].includes(savedWindow) ? savedWindow : 'MES';
 let movements = [], budgets = {}, goals = [], ofAccounts = [], ofInvestments = [], ofItems = [], summary = null, editingId = null, editingGoalId = null, deferredInstallPrompt;
-let loadedPeriod = null, loadVersion = 0, saving = false, exporting = false, activeTab = 'inicio';
+let loadedPeriod = null, loadVersion = 0, cfVersion = 0, saving = false, exporting = false, activeTab = 'inicio', activeType = 'TODOS', activeAccount = 'TODAS';
 const money = value => privacyMode ? '••••••' : formatter.format(value || 0);
 const cents = value => Math.round(Number(value) * 100);
+
+function applyTheme(next) {
+  theme = next === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = theme;
+  const toggle = $('#theme-toggle');
+  if (toggle) {
+    const dark = theme === 'dark';
+    toggle.textContent = dark ? '☀️' : '🌙';
+    toggle.setAttribute('aria-pressed', String(dark));
+    toggle.setAttribute('aria-label', dark ? 'Alternar para tema claro' : 'Alternar para tema escuro');
+    toggle.title = dark ? 'Alternar para tema claro' : 'Alternar para tema escuro';
+  }
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.content = theme === 'dark' ? '#0d1110' : '#102b24';
+  store(localStorage, 'clareza-theme', theme);
+}
 
 function loadBudgets() {
   try {
@@ -120,7 +153,7 @@ async function load() {
       const linked = await request('/open-finance/itens');
       ofItems = Array.isArray(linked) ? linked : [];
     } catch { ofAccounts = []; ofInvestments = []; ofItems = []; }
-    try { summary = await request(`/resumo?periodo=${period}`); } catch { summary = null; }
+    try { summary = await request(`/resumo?periodo=${period}&janela=${cfWindow}`); } catch { summary = null; }
     if (version !== loadVersion) return false;
     loadedPeriod = period;
     render();
@@ -130,6 +163,161 @@ async function load() {
     if (version === loadVersion) { status(error.message, true); render(); }
     throw error;
   }
+}
+function capitalize(text) { return text ? text.charAt(0).toLocaleUpperCase('pt-BR') + text.slice(1) : ''; }
+function formatLedgerMonth(period) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period || '')) return '';
+  return capitalize(monthName(period).replace(' de ', ' '));
+}
+function shiftPeriod(delta) {
+  const current = $('#period').value || localDate().slice(0, 7);
+  const [year, month] = current.split('-').map(Number);
+  const next = new Date(year, month - 1 + delta, 1);
+  $('#period').value = `${next.getFullYear()}-${pad(next.getMonth() + 1)}`;
+  reload();
+}
+function syncAccountFilter() {
+  const select = $('#account-filter');
+  if (!select) return;
+  const names = new Set();
+  let hasEmpty = false;
+  for (const m of movements) {
+    const conta = (m.conta || '').trim();
+    if (conta) names.add(conta);
+    else hasEmpty = true;
+  }
+  const sorted = [...names].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const options = ['<option value="TODAS">Todas as contas</option>',
+    ...sorted.map(name => `<option value="${clean(name)}">${clean(name)}</option>`)];
+  if (hasEmpty) options.push('<option value="__SEM_CONTA__">Sem conta informada</option>');
+  select.innerHTML = options.join('');
+  if (![...select.options].some(opt => opt.value === activeAccount)) activeAccount = 'TODAS';
+  select.value = activeAccount;
+}
+function setTypeFilter(type) {
+  activeType = ['TODOS', 'ENTRADA', 'SAIDA'].includes(type) ? type : 'TODOS';
+  syncTypePills();
+  renderList();
+}
+function renderCategoryBars(list, emptyMessage) {
+  if (!Array.isArray(list) || !list.length) return `<p class="cf-empty">${emptyMessage}</p>`;
+  return list.map(item => {
+    const cat = item.categoria || 'Outros';
+    const pct = privacyMode ? 0 : Math.max(4, Math.min(100, Number(item.percentual || 0)));
+    const color = CATEGORY_COLORS[cat] || CATEGORY_COLORS.Outros;
+    return `<div class="cf-bar-row">
+      <div class="cf-bar-meta"><span>${clean(cat)}</span><strong class="cf-val">${money(item.total)}</strong></div>
+      <div class="cf-bar-track" aria-hidden="true"><i class="cf-bar-fill" style="width:${pct}%;background:${color}"></i></div>
+    </div>`;
+  }).join('');
+}
+function renderCashFlow() {
+  const ready = loadedPeriod === $('#period').value && summary?.periodo === loadedPeriod;
+  const fc = ready ? summary?.fluxoCaixa : null;
+  const desp = fc?.despesas, fut = fc?.despesasFuturas;
+  const visible = Boolean(fc && (Number(desp?.quantidade || 0) > 0 || Number(fut?.quantidade || 0) > 0));
+  $('#cashflow-section').classList.toggle('hidden', !visible);
+  document.querySelectorAll('#cf-window-tabs [data-cf-window]').forEach(btn => {
+    const active = btn.dataset.cfWindow === cfWindow;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  if (!visible) return;
+  const monthOnly = monthName(summary.periodo).split(' de ')[0];
+  $('#cf-expenses-total').textContent = money(desp?.total || 0);
+  $('#cf-expenses-sub').textContent = fc.janela === '90D'
+    ? 'Últimos 90 dias (despesas efetivadas)'
+    : fc.janela === 'TUDO'
+      ? 'Todo o histórico (despesas efetivadas)'
+      : `Despesas efetivadas de ${monthOnly}`;
+  $('#cf-expenses-bars').innerHTML = renderCategoryBars(desp?.categorias, 'Nenhuma despesa efetivada neste período.');
+  $('#cf-future-total').textContent = money(fut?.total || 0);
+  const pend = Number(fut?.quantidadePendentes || 0), prev = Number(fut?.quantidadePrevistos || 0);
+  $('#cf-future-sub').textContent = pend && prev
+    ? `${pend} pendente(s) · ${prev} previsto(s)`
+    : pend ? `${pend} lançamento(s) pendente(s)`
+      : prev ? `${prev} gasto(s) previsto(s) no mês`
+        : 'Nenhuma despesa futura ou pendente';
+  $('#cf-future-bars').innerHTML = renderCategoryBars(fut?.categorias, 'Sem despesas futuras ou pendentes.');
+}
+function formatShortDate(iso) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : '';
+}
+function isDueSoon(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return false;
+  const diffDays = (new Date(`${iso}T12:00:00`) - new Date(`${localDate()}T12:00:00`)) / 86400000;
+  return diffDays >= 0 && diffDays <= 5;
+}
+function cardAvailableLimit(card, fatura) {
+  if (card.limiteDisponivel != null) return Math.max(0, Number(card.limiteDisponivel));
+  const lim = Number(card.limiteCredito || 0);
+  return lim > 0 ? Math.max(0, lim - fatura) : null;
+}
+function buildBillFallback() {
+  const cards = ofAccounts.filter(a => a.tipo === 'CARTAO_CREDITO')
+    .sort((a, b) => Math.max(0, Number(b.faturaAtual || 0)) - Math.max(0, Number(a.faturaAtual || 0)));
+  let total = 0, limiteDisponivel = 0;
+  const cartoes = cards.map(c => {
+    const fatura = Math.max(0, Number(c.faturaAtual || 0));
+    const limite = Number(c.limiteCredito || 0);
+    const disp = cardAvailableLimit(c, fatura);
+    total += fatura;
+    if (disp != null) limiteDisponivel += disp;
+    return {
+      instituicao: c.instituicao, nome: c.nome, rotuloConta: c.rotuloConta || c.instituicao,
+      faturaAtual: fatura, limiteCredito: c.limiteCredito, limiteDisponivel: disp,
+      percentualUso: limite > 0 ? Math.round((fatura / limite) * 1000) / 10 : 0,
+      fechamentoFatura: c.fechamentoFatura, vencimentoFatura: c.vencimentoFatura
+    };
+  });
+  return { total, limiteDisponivel, quantidadeCartoes: cartoes.length, cartoes };
+}
+function renderBills() {
+  const ready = loadedPeriod === $('#period').value;
+  const info = ready ? (summary?.periodo === loadedPeriod && Array.isArray(summary?.faturas?.cartoes) ? summary.faturas : buildBillFallback()) : null;
+  const cartoes = info?.cartoes || [];
+  $('#bills-section').classList.toggle('hidden', !ready || !cartoes.length);
+  if (!ready || !cartoes.length) return;
+  $('#bills-total').textContent = money(info.total || 0);
+  $('#bills-limit-sub').textContent = privacyMode
+    ? `${cartoes.length} cartão(ões) conectado(s)`
+    : `Limite livre: ${money(info.limiteDisponivel || 0)} · ${cartoes.length} cartão(ões)`;
+  $('#bills-list').innerHTML = cartoes.map(c => {
+    const fatura = Math.max(0, Number(c.faturaAtual || 0));
+    const limite = Math.max(0, Number(c.limiteCredito || 0));
+    const disp = cardAvailableLimit(c, fatura);
+    const pct = limite > 0 ? Number(c.percentualUso ?? (fatura / limite * 100)) : 0;
+    const barPct = privacyMode ? 0 : Math.min(100, Math.round(pct));
+    const over = !privacyMode && limite > 0 && pct >= 80;
+    const fecha = formatShortDate(c.fechamentoFatura);
+    const vence = formatShortDate(c.vencimentoFatura);
+    const dateParts = [];
+    if (fecha) dateParts.push(`Fecha ${fecha}`);
+    if (vence) dateParts.push(`Vence ${vence}`);
+    const soon = isDueSoon(c.vencimentoFatura);
+    const meta = privacyMode
+      ? 'Valores ocultos'
+      : limite > 0
+        ? `${Math.round(pct)}% do limite · Livre: ${money(disp ?? 0)}`
+        : disp != null
+          ? `Limite livre: ${money(disp)}`
+          : 'Sem limite informado';
+    return `<article class="bill-card">
+      <div class="bill-top">
+        <div class="bill-id">
+          <small>${clean(c.instituicao)}</small>
+          <strong>${clean(c.nome)}</strong>
+        </div>
+        <strong class="bill-amount">${money(fatura)}</strong>
+      </div>
+      ${dateParts.length ? `<small class="bill-dates${soon ? ' due-soon' : ''}">${dateParts.join(' · ')}</small>` : ''}
+      ${limite > 0 ? `<div class="progress card-usage ${over ? 'over' : ''}" aria-hidden="true"><i style="width:${barPct}%"></i></div>` : ''}
+      <div class="bill-footer">
+        <small class="bill-meta">${meta}</small>
+        <button type="button" class="text-action bill-filter-btn" data-bill-account="${clean(c.rotuloConta || '')}" data-bill-inst="${clean(c.instituicao || '')}">Ver lançamentos →</button>
+      </div>
+    </article>`;
+  }).join('');
 }
 function render() {
   const ready = loadedPeriod === $('#period').value;
@@ -146,29 +334,61 @@ function render() {
   const largest = [...movements.filter(x => x.tipo === 'SAIDA')].sort((a, b) => b.valor - a.valor)[0];
   $('#insight-title').textContent = ready ? 'Uma leitura dos seus registros.' : 'Aguardando seus dados.';
   $('#insight-text').textContent = !ready ? 'Atualize para consultar este período.' : privacyMode ? 'Valores ocultos. Mostre os valores para ver o resumo.' : largest ? `A maior despesa registrada é ${largest.descricao}: ${money(largest.valor)}. Este resumo considera apenas os lançamentos cadastrados.` : 'Adicione suas entradas e despesas para acompanhar o mês.';
+  syncAccountFilter();
   renderList();
   renderBudgets();
   renderGoals();
   renderOpenFinance();
   renderAccounts();
+  renderBills();
   renderOverview();
+  renderCashFlow();
 }
 function renderList() {
+  $('#ledger-month-label').textContent = formatLedgerMonth($('#period').value);
   if (!loadedPeriod) {
+    $('#ledger-in').textContent = '↘ —';
+    $('#ledger-out').textContent = '↗ —';
     $('#list').innerHTML = '<p class="empty">Os dados deste mês ainda não foram carregados.</p>';
     $('#show-all-tx').classList.add('hidden');
     return;
   }
-  const term = $('#search').value.trim().toLocaleLowerCase('pt-BR'), type = $('#type-filter').value;
-  const visible = movements.filter(x => (type === 'TODOS' || x.tipo === type) && `${x.descricao} ${x.categoria} ${x.conta || ''}`.toLocaleLowerCase('pt-BR').includes(term)).sort((a, b) => b.data.localeCompare(a.data));
+  const term = $('#search').value.trim().toLocaleLowerCase('pt-BR');
+  const visible = movements.filter(x => {
+    if (activeType !== 'TODOS' && x.tipo !== activeType) return false;
+    const conta = (x.conta || '').trim();
+    if (activeAccount === '__SEM_CONTA__' && conta) return false;
+    if (activeAccount !== 'TODAS' && activeAccount !== '__SEM_CONTA__' && conta !== activeAccount) return false;
+    return `${x.descricao} ${x.categoria} ${x.conta || ''}`.toLocaleLowerCase('pt-BR').includes(term);
+  }).sort((a, b) => b.data.localeCompare(a.data));
+  const sumFiltered = type => visible.filter(x => x.tipo === type).reduce((acc, x) => acc + cents(x.valor), 0) / 100;
+  $('#ledger-in').textContent = `↘ ${money(sumFiltered('ENTRADA'))}`;
+  $('#ledger-out').textContent = `↗ ${money(sumFiltered('SAIDA'))}`;
   const isMobile = window.matchMedia('(max-width: 720px)').matches;
-  const collapsed = isMobile && activeTab === 'inicio' && !term && type === 'TODOS' && visible.length > 6;
+  const collapsed = isMobile && activeTab === 'inicio' && !term && activeType === 'TODOS' && activeAccount === 'TODAS' && visible.length > 6;
   const shown = collapsed ? visible.slice(0, 6) : visible;
-  $('#list').innerHTML = shown.length ? shown.map(x => `<article class="transaction">
-    <span class="category-icon" aria-hidden="true">${ICONS[x.categoria] || '·'}</span>
-    <div class="transaction-copy"><strong>${clean(x.descricao)}</strong><small>${clean(x.categoria)} · ${new Date(`${x.data}T12:00:00`).toLocaleDateString('pt-BR')}${x.conta ? ` · ${clean(x.conta)}` : ''}${x.recorrente ? ' · Recorrente' : ''}</small></div>
-    <strong class="amount ${x.tipo === 'ENTRADA' ? 'income-text' : ''}">${privacyMode ? money(0) : `${x.tipo === 'ENTRADA' ? '+' : '−'} ${money(x.valor)}`}</strong>
-    <div class="row-actions"><button data-edit="${clean(x.id)}" aria-label="Editar ${clean(x.descricao)}">Editar</button><button data-delete="${clean(x.id)}" aria-label="Excluir ${clean(x.descricao)}">×</button></div></article>`).join('') : '<p class="empty">Nenhum lançamento encontrado. Use “Adicionar” para começar.</p>';
+  const todayIso = localDate();
+  if (!shown.length) {
+    $('#list').innerHTML = '<p class="empty">Nenhum lançamento encontrado. Use “Adicionar” para começar.</p>';
+  } else {
+    let lastDate = '';
+    const html = [];
+    for (const x of shown) {
+      if (x.data !== lastDate) {
+        lastDate = x.data;
+        const d = new Date(`${x.data}T12:00:00`);
+        const weekday = capitalize(d.toLocaleDateString('pt-BR', { weekday: 'long' }));
+        html.push(`<div class="day-group-head"><strong>${pad(d.getDate())}</strong><span>${clean(weekday)}</span></div>`);
+      }
+      const pendente = x.status === 'PENDING' || x.data > todayIso;
+      html.push(`<article class="transaction">
+        <span class="category-icon" aria-hidden="true">${ICONS[x.categoria] || '·'}</span>
+        <div class="transaction-copy"><strong>${clean(x.descricao)}</strong><small>${clean(x.categoria)} · ${new Date(`${x.data}T12:00:00`).toLocaleDateString('pt-BR')}${x.conta ? ` · ${clean(x.conta)}` : ''}${x.recorrente ? ' · Recorrente' : ''}${pendente ? ' <span class="pending-pill">Pendente</span>' : ''}</small></div>
+        <strong class="amount ${x.tipo === 'ENTRADA' ? 'income-text' : ''}">${privacyMode ? money(0) : `${x.tipo === 'ENTRADA' ? '+' : '−'} ${money(x.valor)}`}</strong>
+        <div class="row-actions"><button data-edit="${clean(x.id)}" aria-label="Editar ${clean(x.descricao)}">Editar</button><button data-delete="${clean(x.id)}" aria-label="Excluir ${clean(x.descricao)}">×</button></div></article>`);
+    }
+    $('#list').innerHTML = html.join('');
+  }
   $('#show-all-tx').classList.toggle('hidden', !collapsed);
   if (collapsed) $('#show-all-tx').textContent = `Ver todos os ${visible.length} lançamentos →`;
 }
@@ -252,10 +472,14 @@ function renderOpenFinance() {
       const tagClass = isCard ? 'of-tag card' : 'of-tag';
       const fatura = Math.max(0, Number(acc.faturaAtual || 0));
       const limite = Math.max(0, Number(acc.limiteCredito || 0));
+      const disponivel = isCard ? cardAvailableLimit(acc, fatura) : null;
       const usagePct = !privacyMode && isCard && limite > 0 ? Math.min(100, Math.round((fatura / limite) * 100)) : 0;
       const overLimit = !privacyMode && isCard && limite > 0 && usagePct >= 80;
+      const cardDates = [];
+      if (isCard && acc.fechamentoFatura) cardDates.push(`Fecha ${formatShortDate(acc.fechamentoFatura)}`);
+      if (isCard && acc.vencimentoFatura) cardDates.push(`Vence ${formatShortDate(acc.vencimentoFatura)}`);
       const details = isCard
-        ? `Fatura atual: <strong>${money(acc.faturaAtual || 0)}</strong> · Limite: ${money(acc.limiteCredito || 0)}`
+        ? `Fatura atual: <strong>${money(acc.faturaAtual || 0)}</strong> · Limite: ${money(acc.limiteCredito || 0)}${disponivel != null ? ` · Disponível: ${money(disponivel)}` : ''}${cardDates.length ? `<br><span class="muted">${cardDates.join(' · ')}</span>` : ''}`
         : `Saldo disponível: <strong class="${acc.saldo < 0 ? 'danger' : 'income-text'}">${money(acc.saldo || 0)}</strong>`;
       const usageBar = isCard && limite > 0
         ? `<div class="progress card-usage ${overLimit ? 'over' : ''}" aria-hidden="true"><i style="width:${usagePct}%"></i></div>`
@@ -295,12 +519,12 @@ function renderOpenFinance() {
         </div>
       </div>`;
     }).join('');
-    $('#of-investments-list').innerHTML = `<div class="account-item" style="margin-bottom:12px;background:var(--mint);border-color:transparent">
+    $('#of-investments-list').innerHTML = `<div class="account-item inv-total-banner">
       <div>
-        <strong style="color:var(--forest)">Total em Investimentos</strong>
-        <small style="color:var(--forest)">Patrimônio consolidado</small>
+        <strong>Total em Investimentos</strong>
+        <small>Patrimônio consolidado</small>
       </div>
-      <strong style="color:var(--forest)">${money(totalInvestido)}</strong>
+      <strong>${money(totalInvestido)}</strong>
     </div>` + itemsHtml;
   }
 }
@@ -360,8 +584,16 @@ function openMovement(item) {
   form.elements.recorrente.checked = Boolean(item?.recorrente);
   $('#movement-dialog').showModal();
 }
+function syncTypePills() {
+  document.querySelectorAll('#type-filter [data-type]').forEach(btn => {
+    const active = btn.dataset.type === activeType;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
 function endSession() {
   ++loadVersion;
+  ++cfVersion;
   try { sessionStorage.removeItem('clareza-api-key'); } catch { /* unavailable storage */ }
   apiKey = '';
   movements = [];
@@ -371,12 +603,17 @@ function endSession() {
   summary = null;
   ofItems = [];
   loadedPeriod = null;
+  activeType = 'TODOS';
+  activeAccount = 'TODAS';
   $('#api-key').value = '';
   $('#dashboard').classList.add('hidden');
+  $('#bills-section').classList.add('hidden');
+  $('#cashflow-section').classList.add('hidden');
   $('#access').classList.remove('hidden');
   $('#logout').classList.add('hidden');
   $('#privacy').classList.add('hidden');
   $('#mobile-nav').classList.add('hidden');
+  syncTypePills();
   setTab('inicio', false);
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   render();
@@ -407,8 +644,58 @@ $('#access-form').onsubmit = event => { event.preventDefault(); connect(); };
 $('#logout').onclick = endSession;
 $('#reload').onclick = reload;
 $('#period').onchange = () => { if (!$('#period').value) $('#period').value = localDate().slice(0, 7); reload(); };
+$('#prev-month').onclick = () => shiftPeriod(-1);
+$('#next-month').onclick = () => shiftPeriod(1);
 $('#search').oninput = renderList;
-$('#type-filter').onchange = renderList;
+$('#account-filter').onchange = () => { activeAccount = $('#account-filter').value; renderList(); };
+$('#type-filter').onclick = event => {
+  const btn = event.target.closest('[data-type]');
+  if (!btn) return;
+  setTypeFilter(btn.dataset.type);
+};
+$('#cf-window-tabs').onclick = async event => {
+  const btn = event.target.closest('[data-cf-window]');
+  if (!btn || btn.dataset.cfWindow === cfWindow) return;
+  cfWindow = btn.dataset.cfWindow;
+  store(localStorage, 'clareza-cf-window', cfWindow);
+  renderCashFlow();
+  const period = $('#period').value;
+  if (loadedPeriod !== period) return;
+  const v = ++cfVersion;
+  try {
+    const res = await request(`/resumo?periodo=${period}&janela=${cfWindow}`);
+    if (v !== cfVersion || loadedPeriod !== period) return;
+    summary = res;
+    renderCashFlow();
+  } catch { /* mantem exibicao atual se falhar */ }
+};
+$('#bills-list').onclick = event => {
+  const btn = event.target.closest('.bill-filter-btn');
+  if (!btn) return;
+  const rotulo = btn.dataset.billAccount || '';
+  const inst = btn.dataset.billInst || '';
+  const opts = [...$('#account-filter').options].map(o => o.value);
+  let match = opts.find(v => v === rotulo && v !== 'TODAS');
+  if (!match && inst) {
+    const normInst = inst.toLocaleLowerCase('pt-BR');
+    match = opts.find(v => v !== 'TODAS' && v !== '__SEM_CONTA__' && v.toLocaleLowerCase('pt-BR').includes(normInst));
+  }
+  if (match) {
+    $('#search').value = '';
+    activeAccount = match;
+    $('#account-filter').value = match;
+  } else {
+    activeAccount = 'TODAS';
+    $('#account-filter').value = 'TODAS';
+    $('#search').value = inst || rotulo;
+  }
+  setTypeFilter('TODOS');
+  if (window.matchMedia('(max-width: 720px)').matches) {
+    setTab('extrato');
+  } else {
+    $('#ledger-bar').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+};
 $('#add').onclick = () => openMovement();
 $('#close').onclick = () => { if (!saving) $('#movement-dialog').close(); };
 $('#movement-dialog').addEventListener('cancel', event => { if (saving) event.preventDefault(); });
@@ -1013,8 +1300,10 @@ window.addEventListener('beforeinstallprompt', event => { event.preventDefault()
 $('#install').onclick = async () => { if (!deferredInstallPrompt) return; await deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = null; $('#install').classList.add('hidden'); };
 window.addEventListener('offline', () => status('Você está offline. É necessário conectar à internet para consultar e salvar lançamentos.', true));
 window.addEventListener('online', () => { if (apiKey) reload(); });
+$('#theme-toggle').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark');
 $('#period').value = localDate().slice(0, 7);
 $('#api-url').value = apiUrl;
+applyTheme(theme);
 updatePrivacy();
 if (apiKey) { $('#api-key').value = apiKey; connect(); }
 if (!nativeAndroid && 'serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => { /* app remains usable without installation */ }));
